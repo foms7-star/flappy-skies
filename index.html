@@ -1,0 +1,2734 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><meta name="theme-color" content="#0d0a2b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black"><title>Flappy Skies</title>
+<meta name="claude:search" content="Flappy Skies: игра в духе Flappy Bird для телефона и компьютера. Птица летит между труб, тап или пробел машет крыльями. Небо меняется от утра к ночи, есть медали, лучший счёт и звуки, которые синтезируются прямо в браузере.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Luckiest+Guy&family=Rubik:wght@900&display=swap">
+<style>
+html, body {
+  margin: 0; padding: 0; height: 100%;
+  background: #0d0a2b;
+  overflow: hidden; overscroll-behavior: none;
+  font-family: 'Luckiest Guy', 'Impact', 'Arial Black', 'Helvetica Neue', Arial, sans-serif;
+  -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none;          /* no iOS callout when the version text is held for the debug menu */
+  -webkit-tap-highlight-color: transparent;
+  touch-action: none;
+}
+body {
+  display: flex; align-items: center; justify-content: center;
+  background: radial-gradient(ellipse at 50% 40%, #1c1650 0%, #0d0a2b 70%);
+}
+#stage {
+  position: relative;
+  box-shadow: 0 20px 60px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.06);
+  border-radius: 14px;
+  overflow: hidden;
+  background: #7ec8f0;
+}
+canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
+@media (max-aspect-ratio: 9/16) {
+  #stage { border-radius: 0; box-shadow: none; }
+}
+</style>
+
+<div id="stage"><canvas id="c"></canvas></div>
+<script>
+(() => {
+'use strict';
+
+// ---------------------------------------------------------------------------
+// Canvas & sizing
+// ---------------------------------------------------------------------------
+const W = 360, H = 640;                  // logical portrait size (9:16)
+const stage = document.getElementById('stage');
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let DPR = 1;
+
+function resize() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  let cw, ch;
+  if (vw / vh < W / H) { cw = vw; ch = vw * H / W; } else { ch = vh; cw = vh * W / H; }
+  cw = Math.floor(cw); ch = Math.floor(ch);
+  stage.style.width = cw + 'px'; stage.style.height = ch + 'px';
+  DPR = Math.min(window.devicePixelRatio || 1, 3);
+  canvas.width = Math.round(cw * DPR); canvas.height = Math.round(ch * DPR);
+  ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------------------------------------------------------------------------
+// Utilities
+// ---------------------------------------------------------------------------
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = t => t * t * (3 - 2 * t);
+const rand = (a, b) => a + Math.random() * (b - a);
+const TAU = Math.PI * 2;
+
+function hexToRgb(h) {
+  const n = parseInt(h.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function mixRgb(a, b, t) {
+  return [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+}
+function rgb(c, a) {
+  return a === undefined
+    ? `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`
+    : `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+}
+// deterministic pseudo random for layered scenery
+function hash(n) { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// Luckiest Guy has no Cyrillic, so Rubik Black draws the Russian letters (the browser falls back glyph by glyph).
+const FONT = "'Luckiest Guy', 'Rubik', 'Impact', 'Arial Black', 'Helvetica Neue', Arial, sans-serif";
+try {
+  document.fonts.load("20px 'Luckiest Guy'", 'Aa').catch(function () {});
+  document.fonts.load("900 20px 'Rubik'", 'Яя').catch(function () {});
+} catch (e) {}
+function chunkyText(txt, x, y, size, fill, stroke, lw, align) {
+  ctx.font = `bold ${size}px ${FONT}`;
+  ctx.textAlign = align || 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = lw;
+  ctx.strokeStyle = stroke;
+  ctx.strokeText(txt, x, y);
+  ctx.fillStyle = fill;
+  ctx.fillText(txt, x, y);
+}
+
+// ---------------------------------------------------------------------------
+// Audio: everything synthesized with Web Audio
+// ---------------------------------------------------------------------------
+const Sound = (() => {
+  let ac = null, master = null;
+  function ensure() {
+    if (!ac) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      ac = new AC();
+      master = ac.createGain();
+      master.gain.value = 0.5;
+      master.connect(ac.destination);
+    }
+    if (ac.state === 'suspended') ac.resume();
+    return ac;
+  }
+  // dest is where the sound goes: the sound-effects master by default, the music bus for music drums
+  function tone(type, f0, f1, t0, dur, vol, curve, dest) {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t0);
+    if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol, t0 + (curve || 0.008));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(dest || master);
+    o.start(t0); o.stop(t0 + dur + 0.02);
+  }
+  function noise(t0, dur, vol, hp, lp, dest) {
+    const n = Math.floor(ac.sampleRate * dur);
+    const buf = ac.createBuffer(1, n, ac.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    const src = ac.createBufferSource(); src.buffer = buf;
+    const g = ac.createGain();
+    g.gain.setValueAtTime(vol, t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    let node = src;
+    if (hp) { const f = ac.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = hp; node.connect(f); node = f; }
+    if (lp) { const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; node.connect(f); node = f; }
+    node.connect(g); g.connect(dest || master);
+    src.start(t0); src.stop(t0 + dur);
+  }
+  // low-pass bus for the retro variant, made on first use
+  let retroBus = null;
+  function rbus() {
+    if (!retroBus) {
+      retroBus = ac.createBiquadFilter();
+      retroBus.type = 'lowpass'; retroBus.frequency.value = 3200; retroBus.Q.value = 0.5;
+      retroBus.connect(master);
+    }
+    return retroBus;
+  }
+  // buses for the newer variants, made on first use: a low-pass takes the edge off the highs so nothing hisses
+  const lpBuses = {};
+  function lpBus(name, hz) {
+    if (!lpBuses[name]) {
+      const f = ac.createBiquadFilter();
+      f.type = 'lowpass'; f.frequency.value = hz; f.Q.value = 0.4;
+      f.connect(master); lpBuses[name] = f;
+    }
+    return lpBuses[name];
+  }
+  // dry signal plus a short feedback echo, for the space variant
+  let spaceIn = null;
+  function spaceBus() {
+    if (!spaceIn) {
+      spaceIn = ac.createGain();
+      const d = ac.createDelay(0.5), fb = ac.createGain(), wet = ac.createGain();
+      d.delayTime.value = 0.16; fb.gain.value = 0.3; wet.gain.value = 0.35;
+      spaceIn.connect(master); spaceIn.connect(d); d.connect(fb); fb.connect(d); d.connect(wet); wet.connect(master);
+    }
+    return spaceIn;
+  }
+  // a marimba-like note: a sine plus a quick-fading partial at 4x
+  function mar(b, f, t, dur, vol) {
+    tone('sine', f, f, t, dur, vol, 0.003, b);
+    tone('sine', f * 4, f * 4, t, Math.min(dur * 0.3, 0.06), vol * 0.28, 0.002, b);
+  }
+  // ---- sound effects: "classic" is the original set and the default; the rest are alternatives -------
+  const SFX = {
+    classic: {
+      flap(t) { tone('triangle', 520, 880, t, 0.09, 0.28, 0.01); noise(t, 0.08, 0.12, 1800, 6000); },
+      score(t) {
+        tone('square', 1046, 1046, t, 0.07, 0.12);
+        tone('square', 1568, 1568, t + 0.07, 0.12, 0.12);
+        tone('sine', 2093, 2093, t + 0.07, 0.16, 0.08);
+      },
+      hit(t) {
+        noise(t, 0.22, 0.6, 80, 1200);
+        tone('sawtooth', 180, 40, t, 0.28, 0.35, 0.005);
+        tone('square', 90, 30, t + 0.02, 0.3, 0.2, 0.005);
+      },
+      swoosh(t) { noise(t, 0.32, 0.22, 400, 4000); tone('sine', 300, 900, t, 0.3, 0.05, 0.1); },
+      thud(t) { noise(t, 0.15, 0.3, 40, 500); tone('sine', 120, 40, t, 0.2, 0.3, 0.005); },
+      medal(t) {
+        const seq = [523, 659, 784, 1046, 784, 1046, 1318];
+        seq.forEach((f, i) => {
+          const st = t + i * 0.085;
+          tone('square', f, f, st, 0.16, 0.10);
+          tone('triangle', f * 2, f * 2, st, 0.14, 0.05);
+        });
+        tone('sine', 2637, 2637, t + seq.length * 0.085, 0.5, 0.08, 0.05);
+      },
+      newBest(t) {
+        [784, 988, 1175, 1568].forEach((f, i) => tone('square', f, f, t + i * 0.06, 0.2, 0.09));
+        noise(t, 0.25, 0.08, 3000, 9000);
+      }
+    },
+    // soft: only sines and triangles, no harsh edges
+    soft: {
+      flap(t) { tone('sine', 420, 700, t, 0.13, 0.24, 0.015); },
+      score(t) { tone('sine', 880, 880, t, 0.14, 0.18, 0.01); tone('sine', 1318, 1318, t + 0.08, 0.22, 0.15, 0.01); },
+      hit(t) { noise(t, 0.2, 0.25, 60, 700); tone('sine', 150, 50, t, 0.3, 0.4, 0.005); },
+      // a smooth rising glide, no noise: the old hiss was the part that sounded rough
+      swoosh(t) {
+        tone('sine', 200, 560, t, 0.3, 0.11, 0.07);
+        tone('triangle', 300, 840, t + 0.02, 0.24, 0.025, 0.07);
+      },
+      thud(t) { tone('sine', 100, 40, t, 0.22, 0.32, 0.005); },
+      medal(t) {
+        [523, 659, 784, 1046].forEach((f, i) => {
+          tone('sine', f, f, t + i * 0.11, 0.35, 0.16, 0.01);
+          tone('triangle', f * 2, f * 2, t + i * 0.11, 0.25, 0.04, 0.01);
+        });
+      },
+      newBest(t) { [784, 988, 1175].forEach((f, i) => tone('sine', f, f, t + i * 0.08, 0.3, 0.14, 0.01)); }
+    },
+    // retro: console style. Flap, score, hit and thud go through a low-pass bus and lean on triangles
+    // with only a little square on top, so they keep the chip bite without choking. Swoosh, medal and
+    // new-best are the originals.
+    retro: {
+      flap(t) {
+        const b = rbus();
+        tone('triangle', 330, 740, t, 0.12, 0.22, 0.006, b);
+        tone('square', 330, 740, t, 0.09, 0.05, 0.006, b);
+      },
+      score(t) {
+        const b = rbus();
+        tone('triangle', 988, 988, t, 0.1, 0.18, 0.006, b);
+        tone('square', 988, 988, t, 0.07, 0.035, 0.006, b);
+        tone('triangle', 1319, 1319, t + 0.07, 0.17, 0.18, 0.006, b);
+        tone('square', 1319, 1319, t + 0.07, 0.12, 0.035, 0.006, b);
+      },
+      hit(t) {
+        const b = rbus();
+        noise(t, 0.14, 0.18, 200, 1800, b);
+        tone('triangle', 220, 55, t, 0.3, 0.3, 0.004, b);
+        tone('square', 110, 40, t + 0.04, 0.25, 0.05, 0.004, b);
+      },
+      swoosh(t) { tone('square', 200, 800, t, 0.18, 0.08, 0.003); },
+      thud(t) {
+        const b = rbus();
+        noise(t, 0.08, 0.1, 100, 600, b);
+        tone('triangle', 90, 40, t, 0.18, 0.28, 0.004, b);
+      },
+      medal(t) { [523, 659, 784, 1046, 1318, 1046, 1318, 1568].forEach((f, i) => tone('square', f, f, t + i * 0.07, 0.1, 0.1, 0.003)); },
+      newBest(t) { [659, 784, 988, 1319].forEach((f, i) => tone('square', f, f, t + i * 0.05, 0.1, 0.1, 0.003)); }
+    },
+    // bubble: water pops, every sound is a quick pitch rise
+    bubble: {
+      flap(t) { const b = lpBus('bubble', 5000); tone('sine', 340, 980, t, 0.09, 0.26, 0.004, b); tone('sine', 680, 1960, t, 0.05, 0.05, 0.004, b); },
+      score(t) { const b = lpBus('bubble', 5000); tone('sine', 560, 1250, t, 0.09, 0.22, 0.004, b); tone('sine', 840, 1900, t + 0.08, 0.11, 0.2, 0.004, b); },
+      hit(t) {
+        const b = lpBus('bubble', 5000);
+        tone('sine', 240, 60, t, 0.32, 0.4, 0.005, b);
+        [0, 0.045, 0.1].forEach((d, i) => tone('sine', 420 + i * 120, 1300 + i * 200, t + d, 0.06, 0.12, 0.003, b));
+      },
+      swoosh(t) { const b = lpBus('bubble', 5000); tone('sine', 180, 540, t, 0.28, 0.1, 0.06, b); tone('sine', 360, 1080, t + 0.04, 0.2, 0.03, 0.05, b); },
+      thud(t) { tone('sine', 170, 55, t, 0.2, 0.34, 0.004, lpBus('bubble', 5000)); },
+      medal(t) {
+        const b = lpBus('bubble', 5000);
+        [523, 659, 784, 1046].forEach((f, i) => tone('sine', f * 0.7, f, t + i * 0.1, 0.14, 0.2, 0.004, b));
+        tone('sine', 2093, 2093, t + 0.45, 0.4, 0.06, 0.02, b);
+      },
+      newBest(t) { const b = lpBus('bubble', 5000); [660, 880, 1320].forEach((f, i) => tone('sine', f * 0.7, f, t + i * 0.08, 0.12, 0.2, 0.004, b)); }
+    },
+    // wood: marimba and wood blocks, warm and short
+    wood: {
+      flap(t) { mar(lpBus('wood', 6000), 620, t, 0.09, 0.26); },
+      score(t) { const b = lpBus('wood', 6000); mar(b, 784, t, 0.14, 0.24); mar(b, 1175, t + 0.07, 0.2, 0.24); },
+      hit(t) {
+        const b = lpBus('wood', 6000);
+        mar(b, 110, t, 0.34, 0.42); mar(b, 165, t + 0.02, 0.26, 0.25);
+        noise(t, 0.05, 0.12, 150, 900, b);
+      },
+      swoosh(t) { const b = lpBus('wood', 6000); [392, 494, 587].forEach((f, i) => mar(b, f, t + i * 0.045, 0.12, 0.1)); },
+      thud(t) { const b = lpBus('wood', 6000); mar(b, 98, t, 0.26, 0.4); noise(t, 0.04, 0.08, 100, 500, b); },
+      medal(t) { const b = lpBus('wood', 6000); [523, 659, 784, 1046, 1318].forEach((f, i) => mar(b, f, t + i * 0.09, 0.28, 0.22)); },
+      newBest(t) { const b = lpBus('wood', 6000); [784, 988, 1175].forEach((f, i) => mar(b, f, t + i * 0.07, 0.24, 0.22)); }
+    },
+    // toon: boings and slide whistles
+    toon: {
+      flap(t) { const b = lpBus('toon', 5500); tone('sine', 260, 720, t, 0.09, 0.24, 0.005, b); tone('sine', 720, 400, t + 0.09, 0.12, 0.18, 0.005, b); },
+      score(t) { const b = lpBus('toon', 5500); tone('sine', 620, 1900, t, 0.17, 0.2, 0.01, b); tone('sine', 2093, 2093, t + 0.15, 0.12, 0.06, 0.005, b); },
+      hit(t) {
+        const b = lpBus('toon', 5500);
+        tone('sine', 420, 90, t, 0.22, 0.4, 0.004, b);
+        tone('triangle', 840, 180, t, 0.1, 0.12, 0.004, b);
+        tone('sine', 1000, 160, t + 0.05, 0.38, 0.16, 0.02, b);       // the long fall
+      },
+      swoosh(t) { tone('sine', 300, 1000, t, 0.26, 0.1, 0.08, lpBus('toon', 5500)); },
+      thud(t) { const b = lpBus('toon', 5500); tone('sine', 230, 110, t, 0.1, 0.3, 0.004, b); tone('sine', 150, 320, t + 0.1, 0.1, 0.2, 0.004, b); },
+      medal(t) {
+        const b = lpBus('toon', 5500);
+        [523, 659, 784, 1046].forEach((f, i) => tone('triangle', f, f, t + i * 0.1, 0.18, 0.16, 0.006, b));
+        tone('sine', 1046, 2093, t + 0.42, 0.22, 0.14, 0.01, b);
+      },
+      newBest(t) { const b = lpBus('toon', 5500); tone('sine', 500, 1500, t, 0.2, 0.18, 0.01, b); tone('sine', 1568, 1568, t + 0.2, 0.25, 0.1, 0.01, b); }
+    },
+    // space: soft lasers, warps and chimes with a short echo
+    space: {
+      flap(t) { const s = spaceBus(); tone('sine', 1500, 520, t, 0.12, 0.14, 0.004, s); tone('triangle', 750, 260, t, 0.1, 0.05, 0.004, s); },
+      score(t) {
+        const s = spaceBus();
+        tone('triangle', 880, 1320, t, 0.09, 0.14, 0.006, s);
+        tone('triangle', 1320, 1760, t + 0.08, 0.14, 0.14, 0.006, s);
+        tone('sine', 2640, 2640, t + 0.08, 0.2, 0.03, 0.01, s);
+      },
+      hit(t) {
+        const s = spaceBus();
+        noise(t, 0.3, 0.25, 40, 900, s);
+        tone('sine', 320, 40, t, 0.42, 0.4, 0.005, s);
+        tone('triangle', 160, 50, t, 0.25, 0.1, 0.005, s);
+      },
+      swoosh(t) { const s = spaceBus(); tone('sine', 120, 900, t, 0.38, 0.1, 0.12, s); tone('triangle', 240, 1800, t, 0.34, 0.025, 0.12, s); },
+      thud(t) { const s = spaceBus(); tone('sine', 85, 34, t, 0.34, 0.4, 0.005, s); noise(t, 0.12, 0.12, 40, 300, s); },
+      medal(t) {
+        const s = spaceBus();
+        [784, 988, 1175, 1568, 1976].forEach((f, i) => {
+          tone('sine', f, f, t + i * 0.1, 0.4, 0.14, 0.01, s);
+          tone('sine', f * 1.5, f * 1.5, t + i * 0.1, 0.3, 0.04, 0.01, s);
+        });
+      },
+      newBest(t) {
+        const s = spaceBus();
+        tone('sine', 400, 2000, t, 0.32, 0.12, 0.02, s);
+        [1175, 1568].forEach((f, i) => tone('sine', f, f, t + 0.2 + i * 0.09, 0.4, 0.12, 0.01, s));
+      }
+    }
+  };
+  function play(name) {
+    if (!SET.sfxOn || !ensure()) return;
+    (SFX[SET.sfx] || SFX.classic)[name](ac.currentTime);
+  }
+
+  // ---- music: small procedural tracks, off by default -------------------------------------------------
+  const Music = (() => {
+    let bus = null, echo = null, timer = null, nextT = 0, stepN = 0, playing = null;
+    const mtof = n => 440 * Math.pow(2, (n - 69) / 12);
+    function setup() {
+      if (bus) return;
+      bus = ac.createGain(); bus.gain.value = 0.0001; bus.connect(ac.destination);
+      echo = ac.createDelay(1.0); echo.delayTime.value = 0.34;           // soft echo for bells and arpeggios
+      const fb = ac.createGain(); fb.gain.value = 0.32;
+      const wet = ac.createGain(); wet.gain.value = 0.45;
+      echo.connect(fb); fb.connect(echo); echo.connect(wet); wet.connect(bus);
+    }
+    function note(type, midi, t, dur, vol, o) {
+      o = o || {};
+      const osc = ac.createOscillator(), g = ac.createGain();
+      osc.type = type; osc.frequency.value = mtof(midi);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vol, t + (o.attack || 0.012));
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(g); g.connect(bus);
+      if (o.echo) g.connect(echo);
+      osc.start(t); osc.stop(t + dur + 0.05);
+    }
+    const kick = t => tone('sine', 140, 45, t, 0.16, 0.5, 0.004, bus);
+    const hat = (t, v) => noise(t, 0.035, v, 6000, 0, bus);
+    const snare = t => { noise(t, 0.11, 0.16, 1500, 7000, bus); tone('triangle', 220, 120, t, 0.08, 0.12, 0.004, bus); };
+    // every track: steps per bar, step length in seconds, and play(bar, step, time)
+    const TRACKS = {
+      // C major, slow arpeggios, a bell melody on top
+      dawn: { steps: 8, sd: 60 / 92 / 2, play(bar, k, t) {
+        const c = [[60, 64, 67], [55, 59, 62], [57, 60, 64], [53, 57, 60]][bar % 4];
+        note('triangle', c[[0, 1, 2, 1, 0, 1, 2, 1][k]] + 12, t, 0.55, 0.16, { echo: true });
+        if (k === 0) note('sine', c[0] - 24, t, 1.4, 0.34);
+        if (k === 4) note('sine', c[0] - 12, t, 0.7, 0.16);
+        const mel = [76, 74, 72, 74, 76, 79, 76, 74][bar % 8];
+        if (k === 0 || (k === 6 && bar % 2)) note('sine', mel, t, 1.1, 0.12, { echo: true });
+      } },
+      // A minor, fast chiptune with drums
+      arcade: { steps: 8, sd: 60 / 132 / 2, play(bar, k, t) {
+        const c = [[57, 60, 64], [53, 57, 60], [60, 64, 67], [55, 59, 62]][bar % 4];
+        note('square', c[[0, 1, 2, 1, 2, 1, 0, 1][k]] + 12, t, 0.2, 0.07);
+        note('square', c[0] - 24 + (k % 2 ? 12 : 0), t, 0.2, 0.09);
+        if (k === 6 && bar % 2) note('square', c[2] + 24, t, 0.12, 0.05);
+        if (k === 0 || k === 4) kick(t);
+        if (k === 2 || k === 6) snare(t);
+        if (k % 2) hat(t, 0.07);
+      } },
+      // D minor, slow pads and sparse bells with a long echo
+      night: { steps: 8, sd: 60 / 72 / 2, play(bar, k, t) {
+        const c = [[50, 53, 57], [46, 50, 53], [53, 57, 60], [48, 52, 55]][bar % 4];
+        if (k === 0) { c.forEach(n => note('sine', n, t, 3.3, 0.09, { attack: 0.5 })); note('sine', c[0] - 12, t, 3.2, 0.3); }
+        if (k === 0 || k === 3 || k === 6) note('sine', c[(k + bar) % 3] + 24, t, 1.6, 0.13, { echo: true });
+      } },
+      // F - Em - Dm - C (maj7/min7 feel), swung, slow boom-bap drums and a lazy bell melody
+      lofi: { steps: 8, sd: 60 / 78 / 2, play(bar, k, t) {
+        const c = [[53, 57, 60, 64], [52, 55, 59, 62], [50, 53, 57, 60], [48, 52, 55, 59]][bar % 4];
+        t += k % 2 ? 0.065 : 0;                                   // swing: every second eighth lands late
+        if (k === 0) c.forEach(n => note('triangle', n + 12, t, 1.7, 0.055, { attack: 0.025 }));
+        if (k === 4 && bar % 2) c.forEach(n => note('triangle', n + 12, t, 0.9, 0.04, { attack: 0.025 }));
+        if (k === 0 || k === 5) note('sine', c[0] - 12, t, 0.55, 0.3);
+        if (k === 0 || k === 5) kick(t);
+        if (k === 4) { noise(t, 0.1, 0.12, 1200, 5000, bus); tone('triangle', 200, 120, t, 0.08, 0.1, 0.004, bus); }
+        if (k % 2) hat(t, 0.035);
+        const m = [[76, 0, 0, 74, 0, 72, 0, 0], [0, 71, 0, 0, 74, 0, 71, 0],
+                   [77, 0, 0, 76, 0, 0, 72, 0], [0, 72, 0, 76, 0, 0, 0, 74]][bar % 4][k];
+        if (m) note('sine', m, t, 0.75, 0.1, { echo: true });
+      } },
+      // G - D - Em - C, bouncy plucks, a bass that skips, light drums
+      sunset: { steps: 8, sd: 60 / 108 / 2, play(bar, k, t) {
+        const c = [[55, 59, 62], [57, 62, 66], [55, 59, 64], [55, 60, 64]][bar % 4];
+        const root = [43, 50, 52, 48][bar % 4];
+        const p = c[[0, 1, 2, 1, 0, 1, 2, 1][k]] + 12;
+        note('triangle', p, t, 0.28, 0.12, { echo: true });
+        note('sine', p + 12, t, 0.18, 0.03);
+        if (k === 0 || k === 3 || k === 6) note('triangle', root, t, 0.34, 0.26);
+        if (k === 0 || k === 3) kick(t);
+        if (k === 4) snare(t);
+        if (k % 2) hat(t, 0.05);
+        if (k === 7 && bar % 4 === 3) note('sine', c[2] + 24, t, 0.6, 0.1, { echo: true });
+      } },
+      // D lydian, wide pads, slow high arpeggios drowning in echo, a deep sub every other bar
+      orbit: { steps: 8, sd: 60 / 84 / 2, play(bar, k, t) {
+        const c = [[50, 57, 61, 64], [55, 59, 62, 66], [52, 57, 61, 64], [54, 57, 61, 66]][bar % 4];
+        const sc = [62, 64, 66, 68, 69, 71, 73];
+        if (k === 0) c.forEach(n => note('sine', n, t, 3.3, 0.06, { attack: 0.7 }));
+        if (k === 0 && bar % 2 === 0) note('sine', 38, t, 2.8, 0.28, { attack: 0.2 });
+        if (k === 0 || k === 2 || k === 3 || k === 5 || k === 7) {
+          note('sine', sc[(k * 3 + bar * 2) % 7] + 12, t, 1.5, 0.09, { echo: true });
+        }
+        if (k === 4) noise(t, 0.35, 0.016, 7000, 0, bus);
+      } }
+    };
+    // with auto-switch on, a track plays for about a minute, then the next one takes over on a bar line
+    const AUTO_SECONDS = 60, FADE_OUT = 3, FADE_IN = 3, VOL = 0.35;
+    let fading = false;
+    // the next track: a random other one when "random" is chosen, otherwise the following one in the list
+    function nextTrack() {
+      if (SET.musicRandom) {
+        const others = TRACK_NAMES.filter(n => n !== SET.track);
+        return others[Math.floor(Math.random() * others.length)];
+      }
+      return TRACK_NAMES[(TRACK_NAMES.indexOf(SET.track) + 1) % TRACK_NAMES.length];
+    }
+    function advanceTrack() {
+      SET.track = nextTrack();
+      playing = SET.track; stepN = 0;
+      saveSettings();
+    }
+    // a switch is a crossfade of sorts: the old track fades out over the last seconds, the new one fades in from silence
+    function pump() {
+      let T = TRACKS[SET.track] || TRACKS.dawn;
+      while (nextT < ac.currentTime + 0.3) {
+        const due = SET.musicAuto && stepN * T.sd >= AUTO_SECONDS;
+        if (SET.musicAuto && !fading && stepN * T.sd >= AUTO_SECONDS - FADE_OUT) {
+          fading = true;
+          bus.gain.cancelScheduledValues(nextT); bus.gain.setValueAtTime(VOL, nextT);
+          bus.gain.linearRampToValueAtTime(0.0001, nextT + FADE_OUT);
+        }
+        if (due && stepN % T.steps === 0) {
+          advanceTrack(); T = TRACKS[SET.track] || TRACKS.dawn; fading = false;
+          bus.gain.cancelScheduledValues(nextT); bus.gain.setValueAtTime(0.0001, nextT);
+          bus.gain.linearRampToValueAtTime(VOL, nextT + FADE_IN);
+        }
+        T.play(Math.floor(stepN / T.steps), stepN % T.steps, nextT);
+        stepN++; nextT += T.sd;
+      }
+    }
+    function stop() {
+      if (timer) { clearInterval(timer); timer = null; }
+      if (bus && ac) { bus.gain.cancelScheduledValues(ac.currentTime); bus.gain.setTargetAtTime(0.0001, ac.currentTime, 0.1); }
+      playing = null;
+    }
+    // makes the player match the settings: starts, stops or switches the track
+    function sync() {
+      if (!ac) return;
+      if (!SET.musicOn) { if (timer) stop(); return; }
+      if (timer && playing === SET.track) return;
+      if (timer) stop();
+      if (SET.musicRandom && !timer) SET.track = nextTrack();       // random: every fresh start takes a different track
+      setup(); stepN = 0; nextT = ac.currentTime + 0.1; playing = SET.track; fading = false;
+      bus.gain.cancelScheduledValues(ac.currentTime);
+      bus.gain.setValueAtTime(0.0001, ac.currentTime);
+      bus.gain.linearRampToValueAtTime(VOL, ac.currentTime + 1.2);
+      timer = setInterval(pump, 60);
+    }
+    return { sync, stop };
+  })();
+
+  return {
+    unlock() { ensure(); Music.sync(); },
+    flap() { play('flap'); },
+    score() { play('score'); },
+    hit() { play('hit'); },
+    swoosh() { play('swoosh'); },
+    thud() { play('thud'); },
+    medal() { play('medal'); },
+    newBest() { play('newBest'); },
+    // short sample of the chosen variant, used in settings
+    preview() {
+      if (!SET.sfxOn || !ensure()) return;
+      const t = ac.currentTime, v = SFX[SET.sfx] || SFX.classic;
+      v.flap(t); v.score(t + 0.25);
+    },
+    music: Music
+  };
+})();
+
+// ---------------------------------------------------------------------------
+// Game constants (all in logical px and seconds; physics runs at fixed 60 Hz)
+// ---------------------------------------------------------------------------
+const STEP = 1 / 60;
+const MAX_FRAME = 0.05;            // cap per rAF -> no teleporting after tab switch
+const GROUND_Y = 556;
+let SCROLL = 138;                // px/s world speed
+let GRAVITY = 1500;
+const FLAP_V = -400;
+const MAX_FALL = 620;
+const BIRD_X = 96;
+const BIRD_R = 13;
+const PIPE_W = 58;
+let PIPE_SPACING = 196;          // horizontal distance between pipes
+let GAP_MAX = 158, GAP_MIN = 132; // never below what a fair flap can clear
+const DAY_PIPES = 10;              // sky reaches night after this many pipes
+
+// ---------------------------------------------------------------------------
+// Sky palettes keyed by distance (morning -> sunset -> dusk -> night)
+// ---------------------------------------------------------------------------
+const PALS = [
+  { top:'#3aa3ec', mid:'#79c7f4', bot:'#c9ecfb', sun:'#fff7c0', glow:'#ffe98a', glowA:0.55,
+    cloud:'#ffffff', cloudS:'#cfe6f5', mtn:'#ffffff', mtnS:'#c9d8e6', rock:'#8aa0b8', rockS:'#6f86a0',
+    tree:'#2f7a3f', treeS:'#215a2d', grass:'#84d24a', grassS:'#6fbf3c', dirt:'#c99a54', dirtS:'#a97c3f',
+    haze:'#e6f4ff', hazeA:0.35 },
+  { top:'#5a4fa8', mid:'#ff7f7a', bot:'#ffbe6a', sun:'#ffd679', glow:'#ff8746', glowA:0.75,
+    cloud:'#ffd9c6', cloudS:'#e996a0', mtn:'#ffd7dc', mtnS:'#d99cb0', rock:'#7a5688', rockS:'#5c3f6c',
+    tree:'#2d4552', treeS:'#1f323d', grass:'#74ad42', grassS:'#619636', dirt:'#b58549', dirtS:'#946a37',
+    haze:'#ff9e7a', hazeA:0.35 },
+  { top:'#170f45', mid:'#5b2d7e', bot:'#b8507e', sun:'#ffa07a', glow:'#c94d7e', glowA:0.55,
+    cloud:'#9a7cbb', cloudS:'#6a5292', mtn:'#8d7fb3', mtnS:'#6a5c92', rock:'#3b2c5b', rockS:'#2a1e44',
+    tree:'#14222f', treeS:'#0d1720', grass:'#4b7f45', grassS:'#3e6d3a', dirt:'#7d5b3c', dirtS:'#62462d',
+    haze:'#8a4d8e', hazeA:0.3 },
+  { top:'#04031a', mid:'#12133f', bot:'#25285e', sun:'#c9d6ff', glow:'#4a5aa8', glowA:0.35,
+    cloud:'#3a4171', cloudS:'#262b52', mtn:'#5f6a99', mtnS:'#454e78', rock:'#1f2240', rockS:'#151831',
+    tree:'#0a131e', treeS:'#060c14', grass:'#2c503b', grassS:'#244330', dirt:'#4a3a2b', dirtS:'#382b1f',
+    haze:'#1b2050', hazeA:0.3 }
+];
+// pre-convert colours
+const PALS_RGB = PALS.map(p => { const o = {}; for (const k in p) o[k] = typeof p[k] === 'string' ? hexToRgb(p[k]) : p[k]; return o; });
+const PAL = {};   // current blended palette (rgb arrays / numbers)
+let dayT = 0;     // 0 morning .. 1 night
+
+function blendPalette(t) {
+  const seg = clamp(t, 0, 0.9999) * (PALS.length - 1);
+  const i = Math.floor(seg), f = smooth(seg - i);
+  const a = PALS_RGB[i], b = PALS_RGB[Math.min(i + 1, PALS.length - 1)];
+  for (const k in a) PAL[k] = typeof a[k] === 'number' ? lerp(a[k], b[k], f) : mixRgb(a[k], b[k], f);
+}
+blendPalette(0);
+
+// ---------------------------------------------------------------------------
+// Version, settings, language, difficulty, debug flags
+// ---------------------------------------------------------------------------
+const VERSION = '1.6.0';             // bump on every change to the game
+const SETTINGS_KEY = 'flappy-skies.settings';
+
+// Title "FLAPPY SKIES" is never translated, everything else goes through tr().
+const STR = {
+  en: {
+    newBest: 'NEW BEST!', best: 'BEST', getReady: 'GET READY', tapHint: 'TAP / CLICK / SPACE',
+    tapToPlay: 'TAP TO PLAY', flapHint: 'SPACE / CLICK / TAP TO FLAP',
+    paused: 'PAUSED', settings: 'SETTINGS', resume: 'RESUME', back: 'BACK',
+    language: 'LANGUAGE', difficulty: 'DIFFICULTY',
+    easy: 'EASY', normal: 'NORMAL', hard: 'HARD', custom: 'CUSTOM',
+    gap: 'GAP', speed: 'SPEED', spacing: 'SPACING', gravity: 'GRAVITY',
+    gameOver: 'GAME OVER', score: 'SCORE', medal: 'MEDAL', noMedal: 'NO MEDAL',
+    bronze: 'BRONZE', silver: 'SILVER', gold: 'GOLD', platinum: 'PLATINUM',
+    isNew: 'NEW', retry: 'RETRY',
+    debug: 'DEBUG', on: 'ON', off: 'OFF', god: 'GOD MODE', hitboxes: 'HITBOXES', fps: 'FPS',
+    timeSpeed: 'TIME SPEED', sky: 'SKY', skyAuto: 'AUTO', skyMorning: 'MORNING', skySunset: 'SUNSET',
+    skyDusk: 'DUSK', skyNight: 'NIGHT', scorePlus: 'SCORE +10', resetBest: 'RESET RECORDS', resetMods: 'RESET MODS',
+    tapToResume: 'TAP TO RESUME', tabMenu: 'MENU', tabDebug: 'DEBUG', mode: 'MODE', hardcore: 'HARDCORE',
+    lockedNote: 'MODE CAN ONLY BE CHANGED IN THE MAIN MENU', hcNote: 'PIPES SLIDE UP AND DOWN',
+    customNote: 'ONE RECORD FOR ANY CUSTOM SETTINGS',
+    skins: 'SKINS', records: 'RECORDS', soon: 'COMING SOON',
+    equip: 'EQUIP', equipped: 'EQUIPPED', unlocked: 'UNLOCKED', locked: 'LOCKED', youName: 'YOU',
+    skinProto: 'PROTOTYPE: THE REAL BIRD DOES NOT CHANGE', testData: 'TEST DATA',
+    fakeWorld: 'FAKE WORLD RECORDS', fakeWorldSub: 'TEST LIST IN THE WORLD TAB',
+    allSkins: 'ALL SKINS OPEN', allSkinsSub: 'TRY LOCKED SKINS IN A RUN',
+    wstate: 'STATE', wstateSub: 'WORLD LIST', ws0: 'OK', ws1: 'LOAD', ws2: 'OFF', ws3: 'ERR',
+    connecting: 'CONNECTING', offlineMsg: 'NO NETWORK. SAVED LIST, 14 MIN AGO', serverMsg: 'SERVER NOT ANSWERING', retry: 'RETRY',
+    debugMode: 'DEBUG MODE', noSave: 'RECORDS ARE NOT SAVED WHILE DEBUG IS ON',
+    sound: 'SOUND', music: 'MUSIC', variant: 'VARIANT', track: 'TRACK',
+    sfx_classic: 'CLASSIC', sfx_soft: 'SOFT', sfx_retro: 'RETRO', sfx_bubble: 'BUBBLES', sfx_wood: 'WOOD', sfx_toon: 'CARTOON', sfx_space: 'SPACE',
+    trk_dawn: 'DAWN', trk_arcade: 'ARCADE', trk_night: 'NIGHT',
+    toMenu: 'MAIN MENU', sure: 'TAP AGAIN TO LEAVE', menuBtn: 'MENU',
+    pinTitle: 'DEBUG PIN', pinHint: 'ENTER 6 DIGITS', pinWrong: 'WRONG PIN', pinWait: 'TRY AGAIN IN',
+    bot: 'AUTOPILOT', mine: 'MINE', world: 'WORLD', empty: 'NO RUNS YET',
+    worldTitle: 'ONLINE RECORDS', worldNote: 'THEY APPEAR WHEN THE SERVER IS READY',
+    interface: 'INTERFACE', menuBtnOpt: 'MENU BUTTON', menuBtnSub: 'ON THE GAME OVER SCREEN',
+    tapRetry: 'TAP TO RETRY', tapRetrySub: 'TAP BELOW THE CARD STARTS A NEW RUN',
+    recView: 'RECORDS SHOW', rv_date: 'DATE', rv_datetime: 'DATE AND TIME', rv_duration: 'RUN TIME',
+    musicAuto: 'AUTO-SWITCH', musicAutoSub: 'A NEW TRACK EVERY MINUTE',
+    trk_lofi: 'LO-FI', trk_sunset: 'SUNSET', trk_orbit: 'ORBIT', trk_random: 'RANDOM',
+    dbgCheats: 'CHEATS', dbgTime: 'TIME AND SKY', dbgData: 'DATA', classicView: 'CLASSIC VIEW',
+    botVer: 'VERSION', bot1: 'V1 NOOB', bot2: 'V2 PRO', bot3: 'V3 GOD', bot4: 'V3.1 HUMAN', botRestart: 'AUTO RESTART',
+    botSave: 'SAVE RECORDS', botShow: 'SHOW IN RECORDS', botRuns: 'RUNS', botAvg: 'AVERAGE',
+    botSaveSub: 'SEPARATE LISTS PER VERSION AND MODE', botShowSub: 'ONLY THE LIST VIEW CHANGES',
+    botReset: 'RESET STATS', debugFirst: 'TURN DEBUG ON FIRST', recBot: 'AUTOPILOT',
+    noSaveShort: 'RECORDS ARE NOT SAVED', botClear: 'CLEAR BOT RECORDS', tapAgain: 'TAP AGAIN TO CONFIRM',
+    classicSub: 'THE OLD COMPACT LIST', min: 'MIN'
+  },
+  ru: {
+    newBest: 'НОВЫЙ РЕКОРД!', best: 'РЕКОРД', getReady: 'ГОТОВЬСЯ', tapHint: 'ТАП / КЛИК / ПРОБЕЛ',
+    tapToPlay: 'ТАП, ЧТОБЫ ИГРАТЬ', flapHint: 'ПРОБЕЛ / КЛИК / ТАП, ЧТОБЫ ВЗМАХНУТЬ',
+    paused: 'ПАУЗА', settings: 'НАСТРОЙКИ', resume: 'ПРОДОЛЖИТЬ', back: 'НАЗАД',
+    language: 'ЯЗЫК', difficulty: 'СЛОЖНОСТЬ',
+    easy: 'ЛЕГКО', normal: 'СРЕДНЕ', hard: 'СЛОЖНО', custom: 'СВОЯ',
+    gap: 'ПРОХОД', speed: 'СКОРОСТЬ', spacing: 'ИНТЕРВАЛ', gravity: 'ГРАВИТАЦИЯ',
+    gameOver: 'КОНЕЦ ИГРЫ', score: 'СЧЁТ', medal: 'МЕДАЛЬ', noMedal: 'НЕТ МЕДАЛИ',
+    bronze: 'БРОНЗА', silver: 'СЕРЕБРО', gold: 'ЗОЛОТО', platinum: 'ПЛАТИНА',
+    isNew: 'НОВЫЙ', retry: 'ЕЩЁ РАЗ',
+    debug: 'ОТЛАДКА', on: 'ВКЛ', off: 'ВЫКЛ', god: 'БЕССМЕРТИЕ', hitboxes: 'ХИТБОКСЫ', fps: 'FPS',
+    timeSpeed: 'ВРЕМЯ', sky: 'НЕБО', skyAuto: 'АВТО', skyMorning: 'УТРО', skySunset: 'ЗАКАТ',
+    skyDusk: 'СУМЕРКИ', skyNight: 'НОЧЬ', scorePlus: 'ОЧКИ +10', resetBest: 'СБРОС РЕКОРДОВ', resetMods: 'СБРОС МОДОВ',
+    tapToResume: 'ТАП, ЧТОБЫ ПРОДОЛЖИТЬ', tabMenu: 'МЕНЮ', tabDebug: 'ДЕБАГ', mode: 'РЕЖИМ', hardcore: 'ХАРДКОР',
+    lockedNote: 'РЕЖИМ МЕНЯЕТСЯ ТОЛЬКО В ГЛАВНОМ МЕНЮ', hcNote: 'ТРУБЫ ХОДЯТ ВВЕРХ И ВНИЗ',
+    customNote: 'РЕКОРД ОДИН НА ЛЮБЫЕ НАСТРОЙКИ',
+    skins: 'СКИНЫ', records: 'РЕКОРДЫ', soon: 'СКОРО',
+    equip: 'НАДЕТЬ', equipped: 'НАДЕТ', unlocked: 'ОТКРЫТ', locked: 'ЗАКРЫТ', youName: 'ТЫ',
+    skinProto: 'ПРОТОТИП: НАСТОЯЩАЯ ПТИЦА НЕ МЕНЯЕТСЯ', testData: 'ТЕСТОВЫЕ ДАННЫЕ',
+    fakeWorld: 'ФЕЙК МИРОВЫЕ РЕКОРДЫ', fakeWorldSub: 'ТЕСТОВЫЙ СПИСОК ВО ВКЛАДКЕ МИРОВЫЕ',
+    allSkins: 'ВСЕ СКИНЫ ОТКРЫТЫ', allSkinsSub: 'ПРОБОВАТЬ ЗАКРЫТЫЕ СКИНЫ В ЗАБЕГЕ',
+    wstate: 'СТАТУС', wstateSub: 'МИРОВЫЕ РЕКОРДЫ', ws0: 'ОК', ws1: 'ЗАГР', ws2: 'НЕТ', ws3: 'ОШИБ',
+    connecting: 'ПОДКЛЮЧЕНИЕ', offlineMsg: 'НЕТ СЕТИ. СОХРАНЁННЫЙ СПИСОК, 14 МИН НАЗАД', serverMsg: 'СЕРВЕР НЕ ОТВЕЧАЕТ', retry: 'ЕЩЁ РАЗ',
+    debugMode: 'РЕЖИМ ОТЛАДКИ', noSave: 'В ОТЛАДКЕ РЕКОРДЫ НЕ СОХРАНЯЮТСЯ',
+    sound: 'ЗВУК', music: 'МУЗЫКА', variant: 'ВАРИАНТ', track: 'ТРЕК',
+    sfx_classic: 'КЛАССИКА', sfx_soft: 'МЯГКИЙ', sfx_retro: 'РЕТРО', sfx_bubble: 'ПУЗЫРИ', sfx_wood: 'ДЕРЕВО', sfx_toon: 'МУЛЬТИК', sfx_space: 'КОСМОС',
+    trk_dawn: 'РАССВЕТ', trk_arcade: 'АРКАДА', trk_night: 'НОЧЬ',
+    toMenu: 'В ГЛАВНОЕ МЕНЮ', sure: 'ЕЩЁ РАЗ, ЧТОБЫ ВЫЙТИ', menuBtn: 'МЕНЮ',
+    pinTitle: 'ПИН ДЛЯ ДЕБАГА', pinHint: 'ВВЕДИ 6 ЦИФР', pinWrong: 'НЕВЕРНЫЙ ПИН', pinWait: 'ПОПРОБУЙ ЧЕРЕЗ',
+    bot: 'АВТОПИЛОТ', mine: 'МОИ', world: 'МИРОВЫЕ', empty: 'ПОКА ПУСТО',
+    worldTitle: 'ОНЛАЙН-РЕКОРДЫ', worldNote: 'ПОЯВЯТСЯ, КОГДА БУДЕТ СЕРВЕР',
+    interface: 'ИНТЕРФЕЙС', menuBtnOpt: 'КНОПКА «МЕНЮ»', menuBtnSub: 'НА ЭКРАНЕ ПРОИГРЫША',
+    tapRetry: 'ТАП ДЛЯ РЕСТАРТА', tapRetrySub: 'ТАП ПОД КАРТОЧКОЙ НАЧИНАЕТ НОВУЮ ИГРУ',
+    recView: 'РЕКОРДЫ ПОКАЗЫВАЮТ', rv_date: 'ДАТУ', rv_datetime: 'ДАТУ И ВРЕМЯ', rv_duration: 'ВРЕМЯ ЗАБЕГА',
+    musicAuto: 'АВТОСМЕНА', musicAutoSub: 'НОВЫЙ ТРЕК КАЖДУЮ МИНУТУ',
+    trk_lofi: 'ЛОУ-ФАЙ', trk_sunset: 'ЗАКАТ', trk_orbit: 'ОРБИТА', trk_random: 'СЛУЧАЙНЫЙ',
+    dbgCheats: 'ЧИТЫ', dbgTime: 'ВРЕМЯ И НЕБО', dbgData: 'ДАННЫЕ', classicView: 'КЛАССИЧЕСКИЙ ВИД',
+    botVer: 'ВЕРСИЯ', bot1: 'V1 НУБ', bot2: 'V2 ПРО', bot3: 'V3 БОГ', bot4: 'V3.1 ЧЕЛОВЕК', botRestart: 'АВТОРЕСТАРТ',
+    botSave: 'СОХРАНЯТЬ РЕКОРДЫ', botShow: 'ПОКАЗЫВАТЬ В РЕКОРДАХ', botRuns: 'ЗАБЕГОВ', botAvg: 'СРЕДНЕЕ',
+    botSaveSub: 'ОТДЕЛЬНО ДЛЯ ВЕРСИИ И РЕЖИМА', botShowSub: 'МЕНЯЕТСЯ ТОЛЬКО СПИСОК',
+    botReset: 'СБРОС СТАТЫ', debugFirst: 'СНАЧАЛА ВКЛЮЧИ ДЕБАГ', recBot: 'АВТОПИЛОТ',
+    noSaveShort: 'РЕКОРДЫ НЕ СОХРАНЯЮТСЯ', botClear: 'СТЕРЕТЬ РЕКОРДЫ БОТА', tapAgain: 'ЕЩЁ РАЗ ДЛЯ ПОДТВЕРЖДЕНИЯ',
+    classicSub: 'СТАРЫЙ КОМПАКТНЫЙ СПИСОК', min: 'МИН'
+  }
+};
+const MONTHS = {
+  en: ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'],
+  ru: ['ЯНВ', 'ФЕВ', 'МАР', 'АПР', 'МАЯ', 'ИЮН', 'ИЮЛ', 'АВГ', 'СЕН', 'ОКТ', 'НОЯ', 'ДЕК']
+};
+
+// gap = widest pipe opening, floor = narrowest it shrinks to, speed = world px/s,
+// spacing = distance between pipes, gravity = px/s^2. "normal" is the original tuning.
+const PRESETS = {
+  easy:   { gap: 190, floor: 160, speed: 120, spacing: 210, gravity: 1300 },
+  normal: { gap: 158, floor: 132, speed: 138, spacing: 196, gravity: 1500 },
+  hard:   { gap: 140, floor: 116, speed: 160, spacing: 184, gravity: 1650 },
+  // hardcore: tighter and faster than hard, and the gaps slide up and down (moving: true)
+  hardcore: { gap: 130, floor: 108, speed: 168, spacing: 182, gravity: 1700, moving: true }
+};
+const MODES = ['easy', 'normal', 'hard', 'hardcore', 'custom'];
+const MODE_COL = { easy: '#7be06a', normal: '#6ec1ff', hard: '#ffb02e', hardcore: '#ff5a4a', custom: '#c58bff' };
+const CUSTOM_RANGES = {
+  gap:     { min: 110,  max: 220,  step: 5 },
+  speed:   { min: 90,   max: 220,  step: 5 },
+  spacing: { min: 150,  max: 260,  step: 5 },
+  gravity: { min: 1000, max: 2400, step: 100 }
+};
+const SFX_NAMES = ['classic', 'soft', 'retro', 'bubble', 'wood', 'toon', 'space'];   // sound variants, classic is the original
+const TRACK_NAMES = ['dawn', 'arcade', 'night', 'lofi', 'sunset', 'orbit'];
+const REC_VIEWS = ['date', 'datetime', 'duration'];     // what the records screen shows on the right of each run
+const SET = {
+  lang: (navigator.language || '').toLowerCase().indexOf('ru') === 0 ? 'ru' : 'en',
+  diff: 'normal',
+  custom: { gap: 158, speed: 138, spacing: 196, gravity: 1500 },
+  sfxOn: true, sfx: 'classic',            // sound effects on, variant
+  musicOn: false, track: 'dawn',          // music is off until the player turns it on
+  musicAuto: false,                       // rotate the tracks by itself
+  goMenuBtn: true,                        // second button (MENU) on the game over screen
+  tapRetry: true,                         // a tap below the game over card starts a new run
+  musicRandom: false,                     // "random" is picked in the track list: a random track at every start and switch
+  defaultsV: 2,                           // bumped when defaults change on purpose (v2: MENU button and tap-to-retry on)
+  recView: 'datetime',                    // records: 'date' | 'datetime' | 'duration'
+  dbgClassic: false,                      // debug panel in the old compact list instead of pages
+  bot: { ver: 2, restart: true, save: false, show: false },  // autopilot options (only count while debug is on)
+  skin: { id: 'classic', v: 0 }           // worn bird skin; checked against SKINS when drawn (SKINS is defined further down)
+};
+try {
+  const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+  if (raw) {
+    if (raw.lang === 'en' || raw.lang === 'ru') SET.lang = raw.lang;
+    if (typeof raw.sfxOn === 'boolean') SET.sfxOn = raw.sfxOn;
+    if (SFX_NAMES.indexOf(raw.sfx) >= 0) SET.sfx = raw.sfx;
+    if (typeof raw.musicOn === 'boolean') SET.musicOn = raw.musicOn;
+    if (TRACK_NAMES.indexOf(raw.track) >= 0) SET.track = raw.track;
+    ['musicAuto', 'musicRandom', 'goMenuBtn', 'tapRetry', 'dbgClassic'].forEach(k => { if (typeof raw[k] === 'boolean') SET[k] = raw[k]; });
+    if (raw.defaultsV !== 2) { SET.goMenuBtn = true; SET.tapRetry = true; }      // one-time switch to the new defaults, then they are his again
+    if (REC_VIEWS.indexOf(raw.recView) >= 0) SET.recView = raw.recView;
+    if (raw.skin && typeof raw.skin.id === 'string' && raw.skin.id.length < 20 && (raw.skin.v | 0) === raw.skin.v && raw.skin.v >= 0 && raw.skin.v < 8) SET.skin = { id: raw.skin.id, v: raw.skin.v };
+    if (raw.bot) {
+      if (raw.bot.ver === 1 || raw.bot.ver === 2 || raw.bot.ver === 3 || raw.bot.ver === 4) SET.bot.ver = raw.bot.ver;
+      ['restart', 'save', 'show'].forEach(k => { if (typeof raw.bot[k] === 'boolean') SET.bot[k] = raw.bot[k]; });
+    }
+    if (raw.diff === 'custom' || Object.prototype.hasOwnProperty.call(PRESETS, raw.diff)) SET.diff = raw.diff;
+    if (raw.custom) for (const k in CUSTOM_RANGES) {
+      const v = Number(raw.custom[k]);
+      if (isFinite(v)) SET.custom[k] = clamp(v, CUSTOM_RANGES[k].min, CUSTOM_RANGES[k].max);
+    }
+  }
+} catch (e) {}
+function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(SET)); } catch (e) {} }
+
+function tr(key) { return (STR[SET.lang] && STR[SET.lang][key]) || STR.en[key] || key; }
+
+function diffParams() {
+  if (SET.diff === 'custom') {
+    const c = SET.custom;
+    return { gap: c.gap, floor: Math.max(90, c.gap - 26), speed: c.speed, spacing: c.spacing, gravity: c.gravity };
+  }
+  return PRESETS[SET.diff];
+}
+let MOVING = false;                  // pipes slide up and down (hardcore)
+function applyDifficulty() {
+  const p = diffParams();
+  GAP_MAX = p.gap; GAP_MIN = p.floor; SCROLL = p.speed; PIPE_SPACING = p.spacing; GRAVITY = p.gravity;
+  MOVING = !!p.moving;
+}
+applyDifficulty();
+
+// Debug flags live only in memory, a reload puts everything back to normal.
+// DBG.on is the master switch: only while it is on do the options below count, and records are not saved.
+const DBG = { on: false, god: false, hitbox: false, fps: false, bot: false, fakeWorld: false, worldState: 0, allSkins: false, fpsVal: 60, timeScale: 1, sky: -1,
+              stats: { 1: { runs: 0, sum: 0, best: 0 }, 2: { runs: 0, sum: 0, best: 0 }, 3: { runs: 0, sum: 0, best: 0 }, 4: { runs: 0, sum: 0, best: 0 } } };   // autopilot results per version
+function dbg(k) { return DBG.on && DBG[k]; }
+const TIME_SCALES = [0.25, 0.5, 1, 1.5, 2];
+const SKY_KEYS = ['skyAuto', 'skyMorning', 'skySunset', 'skyDusk', 'skyNight'];   // DBG.sky = index - 1
+// screen: 'pause' is the plain pause overlay, 'panel' the settings panel.
+// tab: 'menu' | 'debug' | 'pin'; page (inside the menu tab): 'root' | 'mode' | 'sound' | 'music'.
+// locked: the panel was opened mid-run, so the mode can not be changed.
+// unlocked: the debug PIN was entered (until the page is reloaded).
+const UI = {
+  screen: 'pause', tab: 'menu', page: 'root', locked: false, hits: [], soonUntil: 0,
+  skins: false, skinSel: 'classic', skinVar: 0,      // skins screen: which card and colourway is being looked at
+  unlocked: false, pin: '', pinFails: 0, pinLockUntil: 0, pinShake: 0, pinWrong: false,
+  press: null, confirmUntil: 0, records: false, recMode: 'normal', recTab: 'mine',
+  dpage: 'root', resetUntil: 0, botClearUntil: 0       // debug tab: its page ('root' | 'cheats' | 'time' | 'bot' | 'data'), two-tap confirms
+};
+const HOLD_MS = 700;                  // how long the version text has to be held to reach the debug menu
+// The PIN is only a hash here. It keeps friends out of the debug menu, it is not real security.
+const PIN_HASH = 'ec9569fd';
+function pinHash(s) {
+  let h = 0x811c9dc5; s = 'flappy-skies:' + s;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16);
+}
+
+// ---------------------------------------------------------------------------
+// Scenery generation (deterministic, tiled so layers wrap seamlessly)
+// ---------------------------------------------------------------------------
+const STARS = [];
+for (let i = 0; i < 90; i++) STARS.push({ x: hash(i * 3.1) * W, y: hash(i * 7.7) * 360, r: 0.6 + hash(i * 1.3) * 1.3, tw: hash(i * 5.5) * TAU, sp: 1 + hash(i * 9.1) * 2.5 });
+
+const CLOUDS = [];
+for (let i = 0; i < 9; i++) CLOUDS.push({ x: hash(i * 11.3) * 900, y: 60 + hash(i * 4.7) * 210, s: 0.55 + hash(i * 2.9) * 0.8, v: 0.10 + hash(i * 6.1) * 0.08, seed: i });
+const CLOUD_SPAN = 900;
+
+const MTN_PERIOD = 720;
+const MTN_FAR = [], MTN_NEAR = [];
+(function buildMountains() {
+  let x = 0, i = 0;
+  while (x < MTN_PERIOD) { const w = 130 + hash(i * 1.7 + 50) * 110; MTN_FAR.push({ x, w, h: 110 + hash(i * 2.3 + 60) * 90 }); x += w * 0.72; i++; }
+  x = -40; i = 0;
+  while (x < MTN_PERIOD) { const w = 150 + hash(i * 1.9 + 80) * 120; MTN_NEAR.push({ x, w, h: 70 + hash(i * 2.7 + 90) * 70 }); x += w * 0.68; i++; }
+})();
+
+const TREE_PERIOD = 480;
+const TREES = [];
+(function buildTrees() {
+  let x = 0, i = 0;
+  while (x < TREE_PERIOD) { TREES.push({ x, h: 34 + hash(i * 3.3 + 120) * 42, w: 16 + hash(i * 1.1 + 130) * 12 }); x += 14 + hash(i * 4.4 + 140) * 12; i++; }
+})();
+
+const FLIES = [];
+for (let i = 0; i < 22; i++) FLIES.push({ x: hash(i * 8.3 + 200) * W, y: GROUND_Y - 10 - hash(i * 3.7 + 210) * 90, ph: hash(i * 2.2 + 220) * TAU, sp: 0.6 + hash(i * 5.1 + 230) * 1.2, amp: 6 + hash(i * 6.6 + 240) * 10 });
+
+// ---------------------------------------------------------------------------
+// Scenery drawing
+// ---------------------------------------------------------------------------
+function drawSky(dist, time) {
+  const g = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+  g.addColorStop(0, rgb(PAL.top)); g.addColorStop(0.55, rgb(PAL.mid)); g.addColorStop(1, rgb(PAL.bot));
+  ctx.fillStyle = g; ctx.fillRect(-20, -20, W + 40, H + 40);
+
+  // stars fade in at night
+  const starA = clamp((dayT - 0.58) / 0.42, 0, 1);
+  if (starA > 0) {
+    for (const s of STARS) {
+      const tw = 0.55 + 0.45 * Math.sin(time * s.sp + s.tw);
+      ctx.fillStyle = `rgba(255,255,255,${(starA * tw * 0.95).toFixed(3)})`;
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, TAU); ctx.fill();
+    }
+    // a couple of bigger sparkly stars
+    ctx.strokeStyle = `rgba(255,255,255,${(starA * 0.7).toFixed(3)})`; ctx.lineWidth = 1;
+    for (let i = 0; i < 4; i++) {
+      const s = STARS[i * 7]; const r = 3 + Math.sin(time * 2 + i) * 1.2;
+      ctx.beginPath(); ctx.moveTo(s.x - r, s.y); ctx.lineTo(s.x + r, s.y); ctx.moveTo(s.x, s.y - r); ctx.lineTo(s.x, s.y + r); ctx.stroke();
+    }
+  }
+
+  // sun: arcs from high morning sky down to the horizon, glow retints with the palette
+  const sunT = clamp(dayT / 0.78, 0, 1);
+  const sx = lerp(250, 70, sunT), sy = lerp(110, 455, smooth(sunT));
+  const sunA = 1 - clamp((dayT - 0.66) / 0.14, 0, 1);
+  if (sunA > 0) {
+    const gr = ctx.createRadialGradient(sx, sy, 10, sx, sy, 190);
+    gr.addColorStop(0, rgb(PAL.glow, PAL.glowA * sunA)); gr.addColorStop(0.4, rgb(PAL.glow, PAL.glowA * 0.35 * sunA)); gr.addColorStop(1, rgb(PAL.glow, 0));
+    ctx.fillStyle = gr; ctx.fillRect(0, 0, W, GROUND_Y);
+    ctx.fillStyle = rgb(PAL.sun, sunA);
+    ctx.beginPath(); ctx.arc(sx, sy, 30 + 6 * sunT, 0, TAU); ctx.fill();
+  }
+
+  // moon rises at night
+  const moonA = clamp((dayT - 0.68) / 0.3, 0, 1);
+  if (moonA > 0) {
+    const mx = 280, my = lerp(470, 96, smooth(moonA));
+    const gr = ctx.createRadialGradient(mx, my, 20, mx, my, 150);
+    gr.addColorStop(0, `rgba(200,215,255,${0.35 * moonA})`); gr.addColorStop(1, 'rgba(200,215,255,0)');
+    ctx.fillStyle = gr; ctx.fillRect(0, 0, W, GROUND_Y);
+    ctx.save();
+    ctx.beginPath(); ctx.arc(mx, my, 26, 0, TAU); ctx.clip();
+    // crescent: moon disc minus a reverse-wound bite circle (nonzero winding)
+    ctx.beginPath(); ctx.arc(mx, my, 26, 0, TAU); ctx.arc(mx + 15, my - 11, 22, 0, TAU, true); ctx.clip();
+    ctx.fillStyle = `rgba(245,247,255,${moonA})`; ctx.fillRect(mx - 30, my - 30, 60, 60);
+    ctx.fillStyle = `rgba(210,218,240,${moonA})`;
+    for (const [dx, dy, r] of [[-10, -4, 5], [2, 10, 6], [-4, 14, 2.5], [-14, 8, 3]]) { ctx.beginPath(); ctx.arc(mx + dx, my + dy, r, 0, TAU); ctx.fill(); }
+    ctx.restore();
+  }
+}
+
+function drawCloud(cx, cy, s) {
+  const puffs = [[0, 0, 22], [-22, 6, 15], [22, 6, 16], [-8, -10, 14], [10, -8, 13], [-34, 10, 9], [34, 10, 10]];
+  ctx.fillStyle = rgb(PAL.cloudS);
+  ctx.beginPath(); for (const [dx, dy, r] of puffs) { ctx.moveTo(cx + (dx + r) * s, cy + (dy + 4) * s); ctx.arc(cx + dx * s, cy + (dy + 4) * s, r * s, 0, TAU); } ctx.fill();
+  ctx.fillStyle = rgb(PAL.cloud);
+  ctx.beginPath(); for (const [dx, dy, r] of puffs) { ctx.moveTo(cx + (dx + r) * s, cy + dy * s); ctx.arc(cx + dx * s, cy + dy * s, r * s, 0, TAU); } ctx.fill();
+}
+function drawClouds(dist, time) {
+  for (const c of CLOUDS) {
+    let x = ((c.x - dist * c.v) % CLOUD_SPAN + CLOUD_SPAN) % CLOUD_SPAN - 120;
+    const y = c.y + Math.sin(time * 0.5 + c.seed) * 3;
+    drawCloud(x, y, c.s);
+    if (x > CLOUD_SPAN - 240) drawCloud(x - CLOUD_SPAN, y, c.s);
+  }
+}
+
+function drawMountainLayer(list, dist, speed, baseY, snowCol, rockCol, rockShade) {
+  const off = ((dist * speed) % MTN_PERIOD + MTN_PERIOD) % MTN_PERIOD;
+  for (let k = -1; k <= 1; k++) {
+    for (const m of list) {
+      const x0 = m.x - off + k * MTN_PERIOD;
+      if (x0 + m.w < -10 || x0 > W + 10) continue;
+      const px = x0 + m.w * 0.5, py = baseY - m.h;
+      // rock body
+      ctx.fillStyle = rockCol;
+      ctx.beginPath(); ctx.moveTo(x0, baseY); ctx.lineTo(px, py); ctx.lineTo(x0 + m.w, baseY); ctx.closePath(); ctx.fill();
+      // shaded right face
+      ctx.fillStyle = rockShade;
+      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(x0 + m.w, baseY); ctx.lineTo(px + m.w * 0.08, baseY); ctx.closePath(); ctx.fill();
+      // snow cap with jagged edge
+      const sh = m.h * 0.38, sw = m.w * 0.5 * (sh / m.h);
+      ctx.fillStyle = snowCol;
+      ctx.beginPath(); ctx.moveTo(px, py);
+      ctx.lineTo(px + sw, py + sh); ctx.lineTo(px + sw * 0.6, py + sh * 0.8); ctx.lineTo(px + sw * 0.25, py + sh * 1.05);
+      ctx.lineTo(px - sw * 0.2, py + sh * 0.85); ctx.lineTo(px - sw * 0.6, py + sh * 1.0); ctx.lineTo(px - sw, py + sh);
+      ctx.closePath(); ctx.fill();
+    }
+  }
+}
+function drawMountains(dist) {
+  // far range (lighter, hazier)
+  drawMountainLayer(MTN_FAR, dist, 0.22, 470, rgb(PAL.mtn), rgb(PAL.rock), rgb(PAL.rockS));
+  const hz = ctx.createLinearGradient(0, 290, 0, 470); hz.addColorStop(0, rgb(PAL.haze, 0)); hz.addColorStop(1, rgb(PAL.haze, PAL.hazeA));
+  ctx.fillStyle = hz; ctx.fillRect(0, 290, W, 180);
+  drawMountainLayer(MTN_NEAR, dist, 0.36, 490, rgb(PAL.mtnS), rgb(PAL.rockS), rgb(PAL.rock));
+}
+
+function drawTrees(dist) {
+  const off = ((dist * 0.55) % TREE_PERIOD + TREE_PERIOD) % TREE_PERIOD;
+  const baseY = GROUND_Y + 4;
+  ctx.fillStyle = rgb(PAL.treeS);
+  ctx.fillRect(0, baseY - 22, W, 22);
+  for (let k = 0; k <= 1; k++) {
+    for (const t of TREES) {
+      const x = t.x - off + k * TREE_PERIOD;
+      if (x < -30 || x > W + 30) continue;
+      const tiers = 3;
+      for (let i = 0; i < tiers; i++) {
+        const f = i / tiers;
+        const top = baseY - t.h + f * t.h * 0.55, w = t.w * (0.55 + f * 0.6), hh = t.h * 0.45;
+        ctx.fillStyle = rgb(i % 2 ? PAL.treeS : PAL.tree);
+        ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x + w, top + hh); ctx.lineTo(x - w, top + hh); ctx.closePath(); ctx.fill();
+      }
+    }
+  }
+}
+
+function drawGround(dist) {
+  const gh = H - GROUND_Y;
+  ctx.fillStyle = rgb(PAL.dirt); ctx.fillRect(-20, GROUND_Y, W + 40, gh + 20);
+  // dirt speckle stripes
+  ctx.fillStyle = rgb(PAL.dirtS);
+  const off2 = (dist % 40 + 40) % 40;
+  for (let x = -40 - off2; x < W + 40; x += 40) { ctx.fillRect(x + 6, GROUND_Y + 34, 18, 4); ctx.fillRect(x + 26, GROUND_Y + 52, 10, 4); ctx.fillRect(x, GROUND_Y + 68, 14, 3); }
+  // grass band with diagonal stripes
+  const gy = GROUND_Y, gH = 22;
+  ctx.fillStyle = rgb(PAL.grass); ctx.fillRect(0, gy, W, gH);
+  ctx.fillStyle = rgb(PAL.grassS);
+  const off = (dist % 28 + 28) % 28;
+  ctx.beginPath();
+  for (let x = -28 - off; x < W + 28; x += 28) { ctx.moveTo(x, gy); ctx.lineTo(x + 14, gy); ctx.lineTo(x + 6, gy + gH); ctx.lineTo(x - 8, gy + gH); ctx.closePath(); }
+  ctx.fill();
+  // top highlight edge + shadow
+  ctx.fillStyle = 'rgba(255,255,255,0.28)'; ctx.fillRect(0, gy, W, 3);
+  ctx.fillStyle = 'rgba(0,0,0,0.22)'; ctx.fillRect(0, gy + gH, W, 3);
+}
+
+function drawFireflies(time) {
+  const a = clamp((dayT - 0.62) / 0.38, 0, 1);
+  if (a <= 0) return;
+  for (const f of FLIES) {
+    const x = f.x + Math.sin(time * f.sp * 0.7 + f.ph) * f.amp * 1.6;
+    const y = f.y + Math.cos(time * f.sp + f.ph * 1.3) * f.amp;
+    const bl = a * (0.35 + 0.65 * Math.max(0, Math.sin(time * f.sp * 2.2 + f.ph)));
+    const g = ctx.createRadialGradient(x, y, 0, x, y, 9);
+    g.addColorStop(0, `rgba(220,255,120,${bl})`); g.addColorStop(0.35, `rgba(190,255,90,${bl * 0.35})`); g.addColorStop(1, 'rgba(190,255,90,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, 9, 0, TAU); ctx.fill();
+    ctx.fillStyle = `rgba(255,255,210,${bl})`; ctx.beginPath(); ctx.arc(x, y, 1.4, 0, TAU); ctx.fill();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Game state
+// ---------------------------------------------------------------------------
+// One record per mode. All custom settings share the single 'custom' record.
+// The old single record (before modes existed) carries over as the normal-mode record.
+const BEST_KEY = 'flappy-skies.best';
+const bests = {};
+function bestKey(m) { return BEST_KEY + '.' + m; }
+(function loadBests() {
+  for (const m of MODES) {
+    let v = 0;
+    try {
+      const raw = localStorage.getItem(bestKey(m));
+      if (raw !== null) v = parseInt(raw, 10) || 0;
+      else if (m === 'normal') v = parseInt(localStorage.getItem(BEST_KEY) || '0', 10) || 0;
+    } catch (e) {}
+    bests[m] = v;
+  }
+})();
+let best = bests[SET.diff] || 0;      // record of the selected mode
+function syncBest() { best = bests[SET.diff] || 0; }
+function saveBest() { bests[SET.diff] = best; try { localStorage.setItem(bestKey(SET.diff), String(best)); } catch (e) {} }
+
+// Top 10 runs per mode, kept on this device only. The old single record seeds the list (date unknown).
+// An entry is { s: score, d: date in ms (0 = unknown), t: run time in seconds (missing on old entries) }.
+const TOP_KEY = 'flappy-skies.top.';
+const BOT_KEY = 'flappy-skies.bot.';        // + version + '.' + mode: the autopilot's own lists
+const tops = {};
+const botTops = { 1: {}, 2: {}, 3: {}, 4: {} };
+function readList(key) {
+  let a = [];
+  try {
+    const raw = JSON.parse(localStorage.getItem(key) || '[]');
+    if (Array.isArray(raw)) a = raw.filter(r => r && isFinite(r.s) && r.s > 0).slice(0, 10);
+  } catch (e) {}
+  return a;
+}
+(function loadTops() {
+  for (const m of MODES) {
+    let a = readList(TOP_KEY + m);
+    if (!a.length && bests[m] > 0) a = [{ s: bests[m], d: 0 }];
+    tops[m] = a;
+    for (const v of [1, 2, 3, 4]) botTops[v][m] = readList(BOT_KEY + v + '.' + m);
+  }
+})();
+function saveTops(m) { try { localStorage.setItem(TOP_KEY + m, JSON.stringify(tops[m])); } catch (e) {} }
+function saveBotTops(v, m) { try { localStorage.setItem(BOT_KEY + v + '.' + m, JSON.stringify(botTops[v][m])); } catch (e) {} }
+function pushRun(list, rec) {
+  list.push(rec);
+  list.sort((x, y) => y.s - x.s || x.d - y.d);
+  list.length = Math.min(list.length, 10);
+}
+// the list the records screen shows: the player's, or (debug only, by choice) the autopilot's
+function botView() { return DBG.on && SET.bot.show; }
+function recList(m) { return botView() ? botTops[SET.bot.ver][m] : tops[m]; }
+// called once when a run ends. Debug mode never touches the player's records; the autopilot keeps
+// its own stats and, if asked, its own lists.
+function logRun(score) {
+  const rec = { s: score, d: Date.now(), t: Math.round(G.runTime * 10) / 10 };
+  if (DBG.on) {
+    if (!G.botRun) return;
+    const st = DBG.stats[G.botVer];
+    st.runs++; st.sum += score; st.best = Math.max(st.best, score);
+    if (SET.bot.save && score > 0) { pushRun(botTops[G.botVer][SET.diff], rec); saveBotTops(G.botVer, SET.diff); }
+    return;
+  }
+  if (score <= 0) return;
+  pushRun(tops[SET.diff], rec);
+  saveTops(SET.diff);
+}
+
+const G = {
+  state: 'menu',      // menu | ready | playing | dying | over
+  paused: false,
+  time: 0,            // total elapsed sim time (for ambient animation)
+  dist: 0,            // parallax distance (keeps scrolling in menus)
+  runDist: 0,         // distance this run (drives sky)
+  skyT: 0,            // displayed sky phase (eases toward target)
+  score: 0,
+  newBest: false,
+  bannerT: 0,         // "NEW BEST!" banner timer
+  pillPop: 0,
+  scorePop: 0,
+  hitstop: 0,
+  flash: 0,
+  shake: 0,
+  shakeX: 0, shakeY: 0,
+  overT: 0,           // time since game over card opened
+  medalPlayed: false,
+  stateT: 0,          // time in current state
+  pipes: [],
+  feathers: [],
+  sparks: [],
+  rings: [],
+  popups: [],
+  landed: false,
+  runTime: 0,         // seconds of actual play in this run (shown in the records)
+  botRun: false,      // the autopilot played this run (set by botThink)
+  botVer: 2,          // and this is the version it used
+  pauseBtn: { x: W - 44, y: 18, w: 34, h: 34 }
+};
+
+const bird = { x: BIRD_X, y: 300, vy: 0, rot: 0, wing: 0, flapT: 0, hover: 0, blink: 0 };
+
+function setState(s) { G.state = s; G.stateT = 0; }
+
+function resetRun() {
+  G.pipes.length = 0; G.feathers.length = 0; G.sparks.length = 0; G.rings.length = 0; G.popups.length = 0;
+  G.score = 0; G.newBest = false; G.bannerT = 0; G.pillPop = 0; G.scorePop = 0;
+  G.hitstop = 0; G.flash = 0; G.shake = 0; G.overT = 0; G.medalPlayed = false; G.landed = false;
+  G.runDist = 0; G.runTime = 0; G.botRun = false;
+  bird.y = 300; bird.vy = 0; bird.rot = 0; bird.wing = 0; bird.flapT = 0;
+}
+
+// ---------------------------------------------------------------------------
+// Pipes
+// ---------------------------------------------------------------------------
+function spawnPipe(x) {
+  const prev = G.pipes[G.pipes.length - 1];
+  const n = G.score + G.pipes.length;
+  const gapH = clamp(GAP_MAX - n * 1.1, GAP_MIN, GAP_MAX);
+  // hardcore: the gap slides up and down around its base line, a bit more with every pipe
+  const amp = MOVING ? Math.min(46, 16 + n * 3) : 0;
+  const minC = 70 + gapH / 2 + amp, maxC = GROUND_Y - 40 - gapH / 2 - amp;
+  let c = rand(minC, maxC);
+  if (prev) {
+    // keep consecutive gaps reachable: bounded vertical change between pipes
+    const maxDelta = MOVING ? 110 : 150;
+    c = clamp(c, prev.baseY - maxDelta, prev.baseY + maxDelta);
+    c = clamp(c, minC, maxC);
+  }
+  G.pipes.push({ x, gapY: c, baseY: c, amp, ph: rand(0, TAU), fq: rand(1.4, 2.0), age: 0, gapH, passed: false, wobble: 0 });
+}
+
+function updatePipes() {
+  const dx = SCROLL * STEP;
+  for (const p of G.pipes) {
+    p.x -= dx;
+    if (p.amp) { p.age += STEP; p.gapY = p.baseY + p.amp * Math.sin(p.age * p.fq + p.ph); }
+  }
+  while (G.pipes.length && G.pipes[0].x + PIPE_W < -10) G.pipes.shift();
+  const last = G.pipes[G.pipes.length - 1];
+  if (!last) { if (G.runDist > 40) spawnPipe(W + 60); }
+  else if (last.x < W + 60 - PIPE_SPACING) spawnPipe(last.x + PIPE_SPACING);
+}
+
+function pipeHit(p) {
+  // circle vs the two rectangles of a pipe (slightly forgiving radius)
+  const r = BIRD_R - 2;
+  const bx = bird.x, by = bird.y;
+  const cx = clamp(bx, p.x, p.x + PIPE_W);
+  const top = p.gapY - p.gapH / 2, bot = p.gapY + p.gapH / 2;
+  // top pipe
+  let cy = clamp(by, -1000, top);
+  if ((bx - cx) ** 2 + (by - cy) ** 2 < r * r) return true;
+  cy = clamp(by, bot, 10000);
+  return (bx - cx) ** 2 + (by - cy) ** 2 < r * r;
+}
+
+// ---------------------------------------------------------------------------
+// Particles & popups
+// ---------------------------------------------------------------------------
+const FEATHER_COLS = ['#ffd23f', '#ffb100', '#fff1a8', '#ff9f1c'];
+function emitFeathers(n, x, y, spread, up) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, TAU), sp = rand(30, spread);
+    G.feathers.push({ x: x + rand(-6, 6), y: y + rand(-6, 6), vx: Math.cos(a) * sp - 40, vy: Math.sin(a) * sp - (up || 0),
+      rot: rand(0, TAU), vr: rand(-6, 6), life: 0, max: rand(0.7, 1.4), s: rand(3, 5.5), col: FEATHER_COLS[(Math.random() * FEATHER_COLS.length) | 0] });
+  }
+}
+function emitSparkles(x, y) {
+  G.rings.push({ x, y, life: 0, max: 0.5 });
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * TAU + rand(-0.2, 0.2), sp = rand(60, 130);
+    G.sparks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0, max: rand(0.35, 0.6), s: rand(2, 3.5) });
+  }
+}
+function popup(text, x, y, col) { G.popups.push({ text, x, y, life: 0, max: 0.8, col: col || '#ffffff' }); }
+
+function updateParticles(dt) {
+  for (let i = G.feathers.length - 1; i >= 0; i--) {
+    const f = G.feathers[i];
+    f.life += dt; if (f.life > f.max) { G.feathers.splice(i, 1); continue; }
+    f.vy += 220 * dt; f.vx *= 0.985; f.vy *= 0.985;
+    f.x += (f.vx + Math.sin(f.life * 9 + f.rot) * 40) * dt; f.y += f.vy * dt; f.rot += f.vr * dt;
+  }
+  for (let i = G.sparks.length - 1; i >= 0; i--) {
+    const s = G.sparks[i];
+    s.life += dt; if (s.life > s.max) { G.sparks.splice(i, 1); continue; }
+    s.x += (s.vx - SCROLL * 0.6) * dt; s.y += s.vy * dt; s.vx *= 0.94; s.vy *= 0.94;
+  }
+  for (let i = G.rings.length - 1; i >= 0; i--) { const r = G.rings[i]; r.life += dt; r.x -= SCROLL * 0.6 * dt; if (r.life > r.max) G.rings.splice(i, 1); }
+  for (let i = G.popups.length - 1; i >= 0; i--) { const p = G.popups[i]; p.life += dt; p.y -= 55 * dt; if (p.life > p.max) G.popups.splice(i, 1); }
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+function flap() {
+  bird.vy = FLAP_V;
+  bird.flapT = 0.22;
+  Sound.flap();
+  emitFeathers(3, bird.x - 8, bird.y + 4, 70, 20);
+}
+function startRun() { resetRun(); setState('ready'); Sound.swoosh(); }
+function beginPlay() { setState('playing'); flap(); }
+
+function die() {
+  setState('dying');
+  Sound.hit();
+  G.hitstop = 0.09; G.flash = 1; G.shake = 12;
+  emitFeathers(14, bird.x, bird.y, 200, 60);
+  bird.vy = -260;
+  G.rings.length = 0;
+}
+
+function onScore() {
+  G.score++;
+  G.scorePop = 1;
+  Sound.score();
+  popup('+1', bird.x + 26, bird.y - 22, '#ffffff');
+  emitSparkles(bird.x + 16, bird.y);
+  if (!DBG.on && G.score > best) {       // debug mode never touches the records
+    best = G.score; saveBest();
+    if (!G.newBest) { G.newBest = true; G.bannerT = 2.2; G.pillPop = 1; Sound.newBest(); }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Fixed-step simulation
+// ---------------------------------------------------------------------------
+function step() {
+  const dt = STEP;
+  G.time += dt; G.stateT += dt;
+  if (G.bannerT > 0) G.bannerT -= dt;
+  G.pillPop = Math.max(0, G.pillPop - dt * 2.2);
+  G.scorePop = Math.max(0, G.scorePop - dt * 4);
+  G.flash = Math.max(0, G.flash - dt * 3.2);
+  if (G.shake > 0) { G.shake = Math.max(0, G.shake - dt * 28); G.shakeX = rand(-G.shake, G.shake); G.shakeY = rand(-G.shake, G.shake); } else { G.shakeX = G.shakeY = 0; }
+  bird.blink -= dt; if (bird.blink < -0.12) bird.blink = rand(1.5, 4);
+  // ease the displayed sky phase toward the distance-driven target
+  let targetT = G.state === 'menu' ? 0 : clamp(G.runDist / (PIPE_SPACING * DAY_PIPES + 250), 0, 1);
+  if (DBG.on && DBG.sky >= 0) targetT = DBG.sky / 3;
+  G.skyT += (targetT - G.skyT) * Math.min(1, dt * 6);
+  dayT = G.skyT; blendPalette(dayT);
+
+  if (G.hitstop > 0) { G.hitstop -= dt; return; }   // brief freeze on impact
+  updateParticles(dt);
+
+  botThink();
+  const s = G.state;
+  if (s === 'menu' || s === 'ready') {
+    G.dist += SCROLL * dt;
+    bird.hover += dt;
+    bird.y = 300 + Math.sin(bird.hover * 3.2) * 7;
+    bird.rot = Math.sin(bird.hover * 3.2 + 0.6) * 0.08;
+    bird.wing += dt * 10;
+    if (s === 'menu') bird.x = W / 2 - 4; else bird.x += (BIRD_X - bird.x) * Math.min(1, dt * 6);
+    return;
+  }
+  if (s === 'playing') {
+    G.dist += SCROLL * dt; G.runDist += SCROLL * dt; G.runTime += dt;
+    bird.vy = Math.min(MAX_FALL, bird.vy + GRAVITY * dt);
+    bird.y += bird.vy * dt;
+    bird.flapT = Math.max(0, bird.flapT - dt);
+    bird.wing += dt * (bird.flapT > 0 ? 34 : 10);
+    // tilt: nose up right after a flap, nose down as it falls
+    const targetRot = bird.vy < 0 ? lerp(-0.45, 0, clamp((bird.vy + 400) / 400, 0, 1)) : lerp(0, 1.45, clamp((bird.vy - 60) / 480, 0, 1));
+    bird.rot += (targetRot - bird.rot) * Math.min(1, dt * (bird.vy < 0 ? 18 : 6));
+    if (bird.y < -20) { bird.y = -20; bird.vy = Math.max(bird.vy, 0); }
+    updatePipes();
+    for (const p of G.pipes) {
+      if (!p.passed && p.x + PIPE_W < bird.x) { p.passed = true; p.wobble = 1; onScore(); }
+      if (p.wobble > 0) p.wobble = Math.max(0, p.wobble - dt * 3);
+      if (!dbg('god') && pipeHit(p)) { die(); return; }
+    }
+    if (bird.y + BIRD_R >= GROUND_Y) {
+      bird.y = GROUND_Y - BIRD_R;
+      if (dbg('god')) bird.vy = 0; else { die(); G.landed = true; }
+    }
+    return;
+  }
+  if (s === 'dying') {
+    if (!G.landed) {
+      bird.vy = Math.min(MAX_FALL, bird.vy + GRAVITY * dt);
+      bird.y += bird.vy * dt;
+      bird.rot += dt * 7;
+      if (bird.y + BIRD_R >= GROUND_Y) {
+        bird.y = GROUND_Y - BIRD_R; G.landed = true; bird.rot = Math.PI / 2 + 0.3;
+        Sound.thud(); G.shake = 5; emitFeathers(10, bird.x, bird.y + 6, 120, 90);
+      }
+    }
+    if (G.landed && G.stateT > 0.75) { setState('over'); Sound.swoosh(); logRun(G.score); }
+    return;
+  }
+  if (s === 'over') {
+    G.overT += dt;
+    const medal = medalFor(G.score);
+    if (medal && !G.medalPlayed && G.overT > 0.75) { G.medalPlayed = true; Sound.medal(); emitSparkles(W / 2 - 78, 318); }
+  }
+}
+
+// Debug autopilot. Needs DEBUG MODE on. It starts each run itself and (unless switched off) restarts after
+// a crash, so it can play on its own. Three versions, picked in the debug menu:
+//   v1 basic: flaps whenever the bird sinks below 14 px under the middle of the next gap.
+//   v2 pro:   same idea, but with the aim point chosen so the whole flap arc is centred on the gap
+//             (v1 swings about 12 px too high and clips the top pipe), aims at where a sliding
+//             gap will be when the bird arrives, and never flaps into the ceiling or the floor.
+function botV1() {
+  const pipe = G.pipes.find(q => q.x + PIPE_W > bird.x - BIRD_R);
+  const target = (pipe ? pipe.gapY : 300) + 14;
+  if (bird.y > target && bird.vy > -40) flap();
+}
+// where a pipe will be t seconds from now: its x and the middle of its gap
+function pipeAt(p, t) {
+  return { x: p.x - SCROLL * t, gy: p.amp ? p.baseY + p.amp * Math.sin((p.age + t) * p.fq + p.ph) : p.gapY };
+}
+// v2's rules as a pure function: should the bird flap, if it is at height y with speed vy, t seconds from now?
+function botPolicy(y, vy, t) {
+  const apex = FLAP_V * FLAP_V / (2 * GRAVITY);       // how far one flap lifts the bird
+  const r = BIRD_R - 2;                               // collision radius used by pipeHit
+  let p = null, now = null;
+  for (const q of G.pipes) {
+    const a = pipeAt(q, t);
+    if (a.x + PIPE_W > bird.x - BIRD_R) { p = q; now = a; break; }
+  }
+  if (!p) return y > 300 + apex * 0.5 && vy > -40;
+  // where the gap will be when the bird is level with the pipe's middle
+  const tau = Math.max(0, (now.x + PIPE_W / 2 - bird.x) / SCROLL);
+  const gc = pipeAt(p, t + tau).gy;
+  const target = gc + apex * 0.5;                     // arc from target-apex to target is centred on gc
+  // far below the aim point (the next gap slid up): flap earlier in the arc to climb about 50% faster
+  const below = y - target;
+  const thr = below > 70 ? -220 : below > 35 ? -120 : -40;
+  let want = below > 0 && vy > thr;
+  // close to the pipe or inside it: use the gap as it is right now and keep clear of both edges
+  if (now.x - (bird.x + BIRD_R) < 24) {
+    const top = now.gy - p.gapH / 2 + r, bot = now.gy + p.gapH / 2 - r;
+    if (want && y - apex < top + 1 && y < bot - 14) want = false;   // this flap would hit the ceiling
+    if (y > bot - 14 && vy > -120) want = true;                     // about to touch the floor
+  }
+  return want;
+}
+function botV2() { if (botPolicy(bird.y, bird.vy, 0)) flap(); }
+// v3 looks ahead. It plays out the next BOT_LOOK frames with the game's own physics and collision rules:
+// first with v2's choice for this frame, then with the opposite choice (later frames follow v2's rules).
+// It overrides v2 only when v2's choice crashes and the opposite lasts longer. This stops flaps that carry
+// the bird into the next top pipe when the next gap is lower (v2 only checked the ceiling right at the pipe).
+const BOT_LOOK = 72;                                   // 1.2 s
+function botSim(first) {
+  let y = bird.y, vy = bird.vy;
+  const r = BIRD_R - 2;
+  for (let i = 0; i < BOT_LOOK; i++) {
+    if (i === 0 ? first : botPolicy(y, vy, i * STEP)) vy = FLAP_V;
+    vy = Math.min(MAX_FALL, vy + GRAVITY * STEP);
+    y += vy * STEP;
+    if (y < -20) { y = -20; vy = Math.max(vy, 0); }
+    if (y + BIRD_R >= GROUND_Y) return i;
+    const tt = (i + 1) * STEP;
+    for (const p of G.pipes) {
+      const a = pipeAt(p, tt);
+      if (a.x > bird.x + r || a.x + PIPE_W < bird.x - r) continue;      // not beside the bird
+      const top = a.gy - p.gapH / 2, bot = a.gy + p.gapH / 2;
+      const cx = clamp(bird.x, a.x, a.x + PIPE_W);
+      let cy = clamp(y, -1000, top);
+      if ((bird.x - cx) ** 2 + (y - cy) ** 2 < r * r) return i;
+      cy = clamp(y, bot, 10000);
+      if ((bird.x - cx) ** 2 + (y - cy) ** 2 < r * r) return i;
+    }
+  }
+  return BOT_LOOK;
+}
+function botV3() {
+  const base = botPolicy(bird.y, bird.vy, 0);
+  const a = botSim(base);
+  if (a < BOT_LOOK && botSim(!base) > a) { if (!base) flap(); return; }   // the other choice lasts longer
+  if (base) flap();
+}
+// V3.1 "human": V3 minus the superpowers. It reacts 50 to 170 ms late, its aim wanders a few pixels around the
+// middle of the gap, and now and then it looks away for a moment (about once in 40 s of play), so it can die.
+const HB = { bias: 0, wait: -1, cool: 0, lapse: 0 };
+function botV4() {
+  if (G.runTime < 0.05) { HB.bias = 0; HB.wait = -1; HB.cool = 0; HB.lapse = 0; }
+  HB.bias = clamp(HB.bias * 0.985 + (Math.random() - 0.5) * 0.9, -6, 6);
+  if (HB.cool > 0) HB.cool--;
+  if (HB.lapse > 0) { HB.lapse--; return; }
+  if (Math.random() < 1 / 2400) { HB.lapse = 14 + ((Math.random() * 14) | 0); return; }
+  if (HB.wait >= 0) { if (--HB.wait < 0) { flap(); HB.cool = 7; } return; }
+  if (HB.cool === 0) {
+    // a person aims at where the bird WILL be by the time the thumb lands (about 100 ms), so judge that future state;
+    // the thumb itself is then late or early by up to 50 ms, which is the human error
+    // (a person also leans on the safe side: a few pixels of extra height, because the floor hurts more than the ceiling)
+    const dt = 5 * STEP, y1 = bird.y + 3 + HB.bias + bird.vy * dt + 0.5 * GRAVITY * dt * dt, vy1 = Math.min(MAX_FALL, bird.vy + GRAVITY * dt);
+    if (botPolicy(y1, vy1, dt)) HB.wait = 2 + ((Math.random() * 7) | 0);
+  }
+}
+const botLabel = v => (v === 4 ? 'V3.1' : 'V' + v);
+function botThink() {
+  if (!dbg('bot')) return;
+  const s = G.state;
+  if (s === 'ready') {
+    if (!G.botRun) { G.botRun = true; G.botVer = SET.bot.ver; }
+    if (G.stateT > 0.6) beginPlay();
+    return;
+  }
+  if (s === 'over') { if (SET.bot.restart && G.overT > 1.4) startRun(); return; }
+  if (s !== 'playing') return;
+  if (!G.botRun) { G.botRun = true; G.botVer = SET.bot.ver; }
+  if (G.botVer === 1) botV1(); else if (G.botVer === 2) botV2(); else if (G.botVer === 3) botV3(); else botV4();
+}
+
+function medalFor(sc) { return sc >= 40 ? 'platinum' : sc >= 30 ? 'gold' : sc >= 20 ? 'silver' : sc >= 10 ? 'bronze' : null; }
+
+// ---------------------------------------------------------------------------
+// Rendering: pipes
+// ---------------------------------------------------------------------------
+function drawPipeBody(x, y, w, h, flipLip) {
+  const g = ctx.createLinearGradient(x, 0, x + w, 0);
+  g.addColorStop(0, '#5cb536'); g.addColorStop(0.18, '#8fdc5a'); g.addColorStop(0.45, '#6cc93f'); g.addColorStop(0.8, '#4c9b2a'); g.addColorStop(1, '#2e6b1a');
+  ctx.fillStyle = g; ctx.fillRect(x, y, w, h);
+  // vertical shading to ground the pipe in the scene
+  const vg = ctx.createLinearGradient(0, y, 0, y + h);
+  if (flipLip) { vg.addColorStop(0, 'rgba(0,0,0,0.0)'); vg.addColorStop(1, 'rgba(0,0,0,0.22)'); }
+  else { vg.addColorStop(0, 'rgba(0,0,0,0.22)'); vg.addColorStop(1, 'rgba(0,0,0,0.0)'); }
+  ctx.fillStyle = vg; ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = '#1f4f14'; ctx.lineWidth = 2; ctx.strokeRect(x + 1, y - 2, w - 2, h + 4);
+}
+function drawPipeLip(x, y, w) {
+  const lw = w + 8, lx = x - 4, lh = 26;
+  const g = ctx.createLinearGradient(lx, 0, lx + lw, 0);
+  g.addColorStop(0, '#5cb536'); g.addColorStop(0.18, '#9be668'); g.addColorStop(0.45, '#72d044'); g.addColorStop(0.8, '#4c9b2a'); g.addColorStop(1, '#2e6b1a');
+  ctx.fillStyle = g; roundRect(lx, y, lw, lh, 3); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.fillRect(lx + 2, y + 3, lw - 4, 4);
+  ctx.strokeStyle = '#1f4f14'; ctx.lineWidth = 2; roundRect(lx + 1, y + 1, lw - 2, lh - 2, 3); ctx.stroke();
+}
+function drawPipes() {
+  for (const p of G.pipes) {
+    const top = p.gapY - p.gapH / 2, bot = p.gapY + p.gapH / 2;
+    const wob = p.wobble > 0 ? Math.sin(p.wobble * 12) * p.wobble * 2 : 0;
+    ctx.save(); ctx.translate(wob, 0);
+    drawPipeBody(p.x, -10, PIPE_W, top + 10 - 24, true);
+    drawPipeLip(p.x, top - 26, PIPE_W);
+    drawPipeBody(p.x, bot + 24, PIPE_W, GROUND_Y - bot - 24 + 10, false);
+    drawPipeLip(p.x, bot, PIPE_W);
+    ctx.restore();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: bird
+// ---------------------------------------------------------------------------
+function drawBird() {
+  const { x, y, rot } = bird;
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(rot);
+  const dark = dayT > 0.75 ? 0.18 * ((dayT - 0.75) / 0.25) : 0;
+
+  const worn = wornSkin();           // a chosen skin replaces the classic drawing below, same size and hitbox
+  if (worn) {
+    drawSkinBird(worn.sk, worn.vi, 0, 0, 1, G.time, Math.sin(bird.wing) * (bird.flapT > 0 || G.state !== 'playing' ? 0.9 : 0.35) - 0.2);
+    if (dark > 0) { ctx.fillStyle = `rgba(20,20,60,${dark})`; ctx.beginPath(); ctx.ellipse(0, 0, 15, 13, 0, 0, TAU); ctx.fill(); }
+    ctx.restore();
+    return;
+  }
+
+  // tail feathers
+  ctx.fillStyle = '#f0a020';
+  ctx.beginPath(); ctx.moveTo(-9, -2); ctx.lineTo(-20, -9); ctx.lineTo(-17, 1); ctx.lineTo(-21, 7); ctx.lineTo(-9, 5); ctx.closePath(); ctx.fill();
+
+  // body
+  const bg = ctx.createRadialGradient(-3, -5, 2, 0, 0, 16);
+  bg.addColorStop(0, '#ffe25a'); bg.addColorStop(0.7, '#ffc226'); bg.addColorStop(1, '#f39a12');
+  ctx.fillStyle = bg;
+  ctx.beginPath(); ctx.ellipse(0, 0, 14, 12, 0, 0, TAU); ctx.fill();
+  // belly
+  ctx.fillStyle = '#fff2c2';
+  ctx.beginPath(); ctx.ellipse(1, 5, 9, 5.5, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#7a4a05'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.ellipse(0, 0, 14, 12, 0, 0, TAU); ctx.stroke();
+
+  // wing (flaps with phase)
+  const wingA = Math.sin(bird.wing) * (bird.flapT > 0 || G.state !== 'playing' ? 0.9 : 0.35) - 0.2;
+  ctx.save(); ctx.translate(-4, 1); ctx.rotate(wingA);
+  ctx.fillStyle = '#ffd23f';
+  ctx.beginPath(); ctx.moveTo(0, -3); ctx.quadraticCurveTo(-14, -6, -13, 6); ctx.quadraticCurveTo(-6, 9, 2, 4); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#7a4a05'; ctx.lineWidth = 1.8; ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.beginPath(); ctx.ellipse(-6, 0, 4, 2, -0.3, 0, TAU); ctx.fill();
+  ctx.restore();
+
+  // eye
+  const blink = bird.blink < 0 ? 0.15 : 1;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.ellipse(6, -4, 5.5, 5.5 * blink, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#7a4a05'; ctx.lineWidth = 1.5; ctx.stroke();
+  if (blink > 0.5) {
+    ctx.fillStyle = '#1b1b1b'; ctx.beginPath(); ctx.arc(8, -4, 2.6, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(9, -5.2, 1, 0, TAU); ctx.fill();
+  }
+  // beak
+  ctx.fillStyle = '#ff7a1a';
+  ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(21, 1.5); ctx.lineTo(10, 5); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#e0560f';
+  ctx.beginPath(); ctx.moveTo(10, 3); ctx.lineTo(19, 3.5); ctx.lineTo(10, 7); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#7a4a05'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(21, 1.5); ctx.lineTo(10, 7); ctx.closePath(); ctx.stroke();
+  // cheek blush
+  ctx.fillStyle = 'rgba(255,90,90,0.35)'; ctx.beginPath(); ctx.ellipse(5, 3, 3.5, 2, 0, 0, TAU); ctx.fill();
+  if (dark > 0) { ctx.fillStyle = `rgba(20,20,60,${dark})`; ctx.beginPath(); ctx.ellipse(0, 0, 15, 13, 0, 0, TAU); ctx.fill(); }
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: particles & popups
+// ---------------------------------------------------------------------------
+function drawParticles() {
+  for (const f of G.feathers) {
+    const a = 1 - f.life / f.max;
+    ctx.save(); ctx.translate(f.x, f.y); ctx.rotate(f.rot); ctx.globalAlpha = a;
+    ctx.fillStyle = f.col;
+    ctx.beginPath(); ctx.moveTo(0, -f.s); ctx.quadraticCurveTo(f.s * 0.9, 0, 0, f.s * 1.3); ctx.quadraticCurveTo(-f.s * 0.9, 0, 0, -f.s); ctx.fill();
+    ctx.strokeStyle = 'rgba(120,70,0,0.5)'; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.moveTo(0, -f.s * 0.8); ctx.lineTo(0, f.s * 1.1); ctx.stroke();
+    ctx.restore();
+  }
+  for (const r of G.rings) {
+    const t = r.life / r.max;
+    ctx.strokeStyle = `rgba(255,255,255,${(1 - t) * 0.9})`; ctx.lineWidth = 3 * (1 - t) + 0.5;
+    ctx.beginPath(); ctx.arc(r.x, r.y, 6 + t * 42, 0, TAU); ctx.stroke();
+  }
+  for (const s of G.sparks) {
+    const t = s.life / s.max, sz = s.s * (1 - t);
+    ctx.fillStyle = `rgba(255,${240 - t * 60 | 0},120,${1 - t})`;
+    ctx.beginPath(); ctx.moveTo(s.x, s.y - sz * 2); ctx.lineTo(s.x + sz, s.y); ctx.lineTo(s.x, s.y + sz * 2); ctx.lineTo(s.x - sz, s.y); ctx.closePath(); ctx.fill();
+  }
+  for (const p of G.popups) {
+    const t = p.life / p.max, a = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
+    const sc = 1 + (1 - Math.min(1, t * 5)) * 0.8;
+    ctx.save(); ctx.translate(p.x, p.y); ctx.scale(sc, sc); ctx.globalAlpha = a;
+    chunkyText(p.text, 0, 0, 24, p.col, '#3a2a00', 5);
+    ctx.restore();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: HUD, menu, game over
+// ---------------------------------------------------------------------------
+function drawPill(cx, cy, text, gold, pop) {
+  ctx.font = `bold 15px ${FONT}`;
+  const w = ctx.measureText(text).width + 26, h = 26;
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(1 + pop * 0.25, 1 + pop * 0.25);
+  if (gold) {
+    const g = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
+    g.addColorStop(0, '#ffe680'); g.addColorStop(0.5, '#ffc21a'); g.addColorStop(1, '#ff9d00');
+    ctx.fillStyle = g; ctx.shadowColor = 'rgba(255,200,40,0.8)'; ctx.shadowBlur = 14;
+  } else { ctx.fillStyle = 'rgba(0,0,0,0.38)'; }
+  roundRect(-w / 2, -h / 2, w, h, h / 2); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = gold ? '#7a4a00' : 'rgba(255,255,255,0.35)'; ctx.lineWidth = gold ? 2.5 : 1.5; ctx.stroke();
+  ctx.fillStyle = gold ? '#4a2a00' : '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, 0, 1);
+  ctx.restore();
+}
+function drawPauseButton() {
+  const b = G.pauseBtn;
+  ctx.fillStyle = 'rgba(0,0,0,0.38)'; roundRect(b.x, b.y, b.w, b.h, 9); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = '#fff';
+  if (G.paused) { ctx.beginPath(); ctx.moveTo(b.x + 12, b.y + 9); ctx.lineTo(b.x + 26, b.y + 17); ctx.lineTo(b.x + 12, b.y + 25); ctx.closePath(); ctx.fill(); }
+  else { ctx.fillRect(b.x + 10, b.y + 9, 5, 16); ctx.fillRect(b.x + 19, b.y + 9, 5, 16); }
+}
+function drawHUD() {
+  const s = G.state;
+  if (s === 'playing' || s === 'dying' || s === 'ready') {
+    const sc = 1 + G.scorePop * 0.3;
+    ctx.save(); ctx.translate(W / 2, 62); ctx.scale(sc, sc);
+    chunkyText(String(G.score), 0, 0, 64, '#ffffff', '#2a1f3d', 9);
+    ctx.restore();
+    if (G.newBest) drawPill(W / 2, 108, tr('newBest'), true, G.pillPop);
+    else drawPill(W / 2, 108, tr('best') + ' ' + best, false, 0);
+    if (s === 'playing' || s === 'ready') drawPauseButton();
+  }
+  // floating banner when the record is beaten
+  if (G.bannerT > 0) {
+    const t = 2.2 - G.bannerT, a = t < 0.2 ? t / 0.2 : G.bannerT < 0.4 ? G.bannerT / 0.4 : 1;
+    const y = 200 - Math.min(1, t) * 18 + Math.sin(t * 6) * 3;
+    ctx.save(); ctx.globalAlpha = a; ctx.translate(W / 2, y); ctx.rotate(-0.06);
+    ctx.scale(1 + (t < 0.15 ? (0.15 - t) * 3 : 0), 1 + (t < 0.15 ? (0.15 - t) * 3 : 0));
+    chunkyText(tr('newBest'), 0, 0, SET.lang === 'ru' ? 32 : 40, '#ffd83d', '#6a3a00', 8);
+    ctx.restore();
+  }
+  if (s === 'ready' && !G.paused) {
+    const bob = Math.sin(G.time * 4) * 4;
+    chunkyText(tr('getReady'), W / 2, 190, 40, '#ffd83d', '#6a3a00', 8);
+    // tap hint
+    ctx.save(); ctx.globalAlpha = 0.9;
+    const hx = W / 2 + 70, hy = 300 + bob;
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.fillStyle = 'rgba(255,255,255,0.25)';
+    ctx.beginPath(); ctx.arc(hx, hy, 14, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(hx, hy, 22 + bob, 0, TAU); ctx.globalAlpha = 0.4; ctx.stroke();
+    ctx.restore();
+    chunkyText(tr('tapHint'), W / 2, 372, 18, '#ffffff', '#2a1f3d', 5);
+  }
+  if (s === 'menu' && !G.paused && UI.skins) drawSkins();           // skins prototype (debug only), also a full screen
+  else if (s === 'menu' && !G.paused && UI.records) drawRecords();       // the records screen replaces the whole main menu
+  else if (s === 'menu' && !G.paused) {
+    const bob = Math.sin(G.time * 2.5) * 5;
+    chunkyText('FLAPPY', W / 2, 130 + bob, 64, '#ffd83d', '#6a3a00', 10);
+    chunkyText('SKIES', W / 2, 190 + bob, 64, '#ffffff', '#2a1f3d', 10);
+    const pulse = 0.75 + 0.25 * Math.sin(G.time * 5);
+    ctx.save(); ctx.globalAlpha = pulse;
+    chunkyText(tr('tapToPlay'), W / 2, 400, 26, '#ffffff', '#2a1f3d', 6);
+    ctx.restore();
+    drawMenuExtras();
+    ctx.font = `bold 12px ${FONT}`; ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.textAlign = 'center';
+    ctx.fillText(tr('flapHint'), W / 2, 604);
+  }
+  if (G.paused && (s === 'playing' || s === 'ready' || s === 'menu')) {
+    if (UI.screen === 'panel' || s === 'menu') drawPanel(); else drawPauseOverlay();
+  }
+}
+
+const MEDALS = {
+  bronze:   { a: '#d08a4a', b: '#8a5024', ring: '#5a3010', label: 'BRONZE' },
+  silver:   { a: '#e9eef5', b: '#9aa6b8', ring: '#5c6878', label: 'SILVER' },
+  gold:     { a: '#ffe66a', b: '#e0a000', ring: '#8a5a00', label: 'GOLD' },
+  platinum: { a: '#e6fbff', b: '#7fd6ea', ring: '#2e7d95', label: 'PLATINUM' }
+};
+function drawMedal(cx, cy, kind, t) {
+  const m = MEDALS[kind];
+  ctx.save(); ctx.translate(cx, cy);
+  const sc = t < 0.25 ? 0.2 + smooth(t / 0.25) * 0.8 : 1;
+  ctx.scale(sc, sc);
+  // ribbon
+  ctx.fillStyle = '#e63946'; ctx.beginPath(); ctx.moveTo(-10, -30); ctx.lineTo(-18, -8); ctx.lineTo(0, -14); ctx.lineTo(18, -8); ctx.lineTo(10, -30); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#b5202d'; ctx.beginPath(); ctx.moveTo(-3, -30); ctx.lineTo(-6, -12); ctx.lineTo(6, -12); ctx.lineTo(3, -30); ctx.closePath(); ctx.fill();
+  const g = ctx.createRadialGradient(-6, -6, 2, 0, 0, 26);
+  g.addColorStop(0, m.a); g.addColorStop(1, m.b);
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 4, 24, 0, TAU); ctx.fill();
+  ctx.strokeStyle = m.ring; ctx.lineWidth = 3; ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, 4, 17, 0, TAU); ctx.stroke();
+  // star
+  ctx.fillStyle = m.ring; ctx.beginPath();
+  for (let i = 0; i < 10; i++) { const r = i % 2 ? 5 : 11, a = -Math.PI / 2 + i * Math.PI / 5; ctx.lineTo(Math.cos(a) * r, 4 + Math.sin(a) * r); }
+  ctx.closePath(); ctx.fill();
+  // shine sweep
+  const sh = ((G.overT * 0.6) % 1.6) - 0.3;
+  ctx.save(); ctx.beginPath(); ctx.arc(0, 4, 24, 0, TAU); ctx.clip();
+  ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.beginPath(); ctx.moveTo(-40 + sh * 80, -30); ctx.lineTo(-28 + sh * 80, -30); ctx.lineTo(-8 + sh * 80, 40); ctx.lineTo(-20 + sh * 80, 40); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  ctx.restore();
+}
+function drawGameOver() {
+  const t = G.overT;
+  const slide = smooth(clamp(t / 0.45, 0, 1));
+  ctx.fillStyle = `rgba(10,8,30,${0.35 * slide})`; ctx.fillRect(0, 0, W, H);
+  chunkyText(tr('gameOver'), W / 2, 150 - (1 - slide) * 40, 46, '#ff6b4a', '#4a1a10', 9);
+  const cw = 270, ch = 190, cx = W / 2 - cw / 2, cy = 230 + (1 - slide) * 300;
+  ctx.save(); ctx.globalAlpha = slide;
+  ctx.fillStyle = '#f5e3b3'; ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 8;
+  roundRect(cx, cy, cw, ch, 14); ctx.fill(); ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+  ctx.strokeStyle = '#c9a25e'; ctx.lineWidth = 4; roundRect(cx + 4, cy + 4, cw - 8, ch - 8, 11); ctx.stroke();
+  ctx.fillStyle = '#e6cf94'; roundRect(cx + 12, cy + 12, cw - 24, ch - 24, 8); ctx.fill();
+
+  const medal = medalFor(G.score);
+  // medal slot
+  ctx.fillStyle = '#d4b878'; ctx.beginPath(); ctx.arc(cx + 62, cy + 92, 32, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#b2924f'; ctx.lineWidth = 2; ctx.stroke();
+  if (medal && t > 0.75) drawMedal(cx + 62, cy + 88, medal, t - 0.75);
+  ctx.font = `bold 13px ${FONT}`; ctx.fillStyle = '#8a6a2a'; ctx.textAlign = 'center';
+  ctx.fillText(medal ? tr(medal) : tr('noMedal'), cx + 62, cy + 140);
+  ctx.fillText(tr('medal'), cx + 62, cy + 40);
+
+  // score & best
+  ctx.font = `bold 14px ${FONT}`; ctx.fillStyle = '#b3532a'; ctx.textAlign = 'right';
+  ctx.fillText(tr('score'), cx + cw - 30, cy + 40);
+  const shown = Math.min(G.score, Math.floor(Math.max(0, t - 0.4) * 25));
+  chunkyText(String(shown), cx + cw - 30, cy + 68, 34, '#ffffff', '#4a3a1a', 6, 'right');
+  ctx.font = `bold 14px ${FONT}`; ctx.fillStyle = '#b3532a'; ctx.textAlign = 'right';
+  ctx.fillText(tr('best'), cx + cw - 30, cy + 108);
+  chunkyText(String(best), cx + cw - 30, cy + 136, 34, '#ffffff', '#4a3a1a', 6, 'right');
+  if (G.newBest) {
+    ctx.save(); ctx.translate(cx + cw - 30, cy + 160); ctx.rotate(-0.08);
+    drawPill(-30, 0, tr('isNew'), true, 0.1 + 0.1 * Math.sin(t * 8));
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // RETRY is always there. MENU (settings: "Menu button") sits under it. By default only the buttons start
+  // something; with "Tap to retry" on, a tap anywhere below the card does too. The card itself and
+  // everything above it never react.
+  const by = (SET.goMenuBtn ? 434 : 450) + (1 - slide) * 300, bh = 54;      // with MENU the pair moves up so it stays off the ground
+  const retry = { x: W / 2 - 95, y: by, w: 190, h: bh };
+  const menu = { x: W / 2 - 70, y: by + 68, w: 140, h: 40 };
+  ctx.save(); ctx.globalAlpha = slide;
+  drawBigButton(retry, tr('retry'), 28, ['#ffb347', '#ff8c1a', '#c0641f', '#7a3a00'], Math.sin(t * 3) * 2);
+  if (SET.goMenuBtn) drawBigButton(menu, tr('menuBtn'), 20, ['#8fd0ff', '#4a9be0', '#2d6aa8', '#1e3f6e'], 0);
+  ctx.restore();
+  G.retryBtn = { x: retry.x, y: retry.y, w: retry.w, h: retry.h, ready: t > 0.5 };      // Space / Enter also retry
+  UI.hits = [];
+  if (SET.tapRetry) UI.hits.push({ x: 0, y: 424, w: W, h: H - 424, fn: () => { if (G.overT > 0.9) startRun(); } });   // first = lowest priority
+  UI.hits.push({ x: retry.x, y: retry.y, w: retry.w, h: retry.h, fn: () => { if (G.overT > 0.5) startRun(); } });
+  if (SET.goMenuBtn) UI.hits.push({ x: menu.x, y: menu.y, w: menu.w, h: menu.h, fn: () => { if (G.overT > 0.5) goMainMenu(); } });
+}
+// cols = [top, bottom, shadow, outline]
+function drawBigButton(r, label, size, cols, dy) {
+  ctx.save(); ctx.translate(0, dy);
+  ctx.fillStyle = cols[2]; roundRect(r.x, r.y + 6, r.w, r.h, 12); ctx.fill();
+  const bg = ctx.createLinearGradient(0, r.y, 0, r.y + r.h); bg.addColorStop(0, cols[0]); bg.addColorStop(1, cols[1]);
+  ctx.fillStyle = bg; roundRect(r.x, r.y, r.w, r.h, 12); ctx.fill();
+  ctx.strokeStyle = cols[3]; ctx.lineWidth = 3; ctx.stroke();
+  ctx.font = `bold ${size}px ${FONT}`;
+  while (size > 12 && ctx.measureText(label).width > r.w - 16) { size--; ctx.font = `bold ${size}px ${FONT}`; }
+  chunkyText(label, r.x + r.w / 2, r.y + r.h / 2 + 2, size, '#ffffff', cols[3], 6);
+  ctx.restore();
+}
+// back to the main menu from a run or from the game over screen
+function goMainMenu() {
+  G.paused = false; UI.screen = 'pause'; UI.tab = 'menu'; UI.page = 'root'; UI.records = false;
+  resetRun(); setState('menu');
+  Sound.swoosh();
+}
+
+// ---------------------------------------------------------------------------
+// Pause / settings panel and the hidden debug panel (everything drawn on canvas)
+// ---------------------------------------------------------------------------
+function uiLabel(txt, x, y) {
+  chunkyText(txt, x, y, 14, '#ffd83d', '#4a2a00', 4, 'left');
+}
+function uiButton(x, y, w, h, label, onTap, o) {
+  o = o || {};
+  const on = !!o.active, off = !!o.disabled;
+  ctx.save();
+  if (off) ctx.globalAlpha = 0.35;
+  ctx.fillStyle = on ? '#b57900' : 'rgba(0,0,0,0.35)';
+  roundRect(x, y + 3, w, h, 9); ctx.fill();
+  if (on) {
+    const g = ctx.createLinearGradient(0, y, 0, y + h);
+    g.addColorStop(0, '#ffe680'); g.addColorStop(1, '#ffb800');
+    ctx.fillStyle = g;
+  } else { ctx.fillStyle = 'rgba(255,255,255,0.16)'; }
+  roundRect(x, y, w, h, 9); ctx.fill();
+  ctx.strokeStyle = on ? '#7a4a00' : 'rgba(255,255,255,0.4)'; ctx.lineWidth = 2; ctx.stroke();
+  let size = o.size || 14;                // shrink long labels so they stay inside the button
+  ctx.font = `bold ${size}px ${FONT}`;
+  while (size > 8 && ctx.measureText(label).width > w - 10) { size--; ctx.font = `bold ${size}px ${FONT}`; }
+  chunkyText(label, x + w / 2, y + h / 2 + 1, size, on ? '#3a2200' : '#ffffff', on ? '#fff0a8' : '#2a1f3d', on ? 2 : 4);
+  ctx.restore();
+  if (!off && onTap) UI.hits.push({ x, y, w, h, fn: onTap });
+}
+// compact row (32 px) with a label on the left; a button, stepper or value goes on the right
+function uiRow(y, label, dim) {
+  ctx.save(); if (dim) ctx.globalAlpha = 0.45;
+  ctx.fillStyle = 'rgba(255,255,255,0.08)'; roundRect(24, y, 312, 32, 9); ctx.fill();
+  chunkyText(label, 36, y + 17, 13, '#ffffff', '#2a1f3d', 4, 'left');
+  ctx.restore();
+}
+function uiStepper(y, text, onMinus, onPlus, canMinus, canPlus, hot, dim) {
+  uiButton(196, y + 1, 30, 30, '-', onMinus, { size: 20, disabled: !canMinus });
+  uiButton(298, y + 1, 30, 30, '+', onPlus, { size: 20, disabled: !canPlus });
+  ctx.save(); if (dim) ctx.globalAlpha = 0.45;
+  chunkyText(text, 262, y + 17, text.length > 5 ? 12 : 15, hot ? '#ffd83d' : '#ffffff', '#2a1f3d', 4);
+  ctx.restore();
+}
+
+// Icons drawn with paths (no emoji): mode, sound, music, globe, lock, del
+function drawIcon(kind, cx, cy, col) {
+  ctx.save(); ctx.translate(cx, cy);
+  ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  if (kind === 'mode') {
+    ctx.fillRect(-10, 2, 5, 8); ctx.fillRect(-2.5, -3, 5, 13); ctx.fillRect(5, -10, 5, 20);
+  } else if (kind === 'sound') {
+    ctx.beginPath(); ctx.moveTo(-10, -4); ctx.lineTo(-5, -4); ctx.lineTo(1, -9); ctx.lineTo(1, 9); ctx.lineTo(-5, 4); ctx.lineTo(-10, 4); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.arc(2, 0, 6, -0.9, 0.9); ctx.stroke();
+    ctx.beginPath(); ctx.arc(2, 0, 11, -0.9, 0.9); ctx.stroke();
+  } else if (kind === 'music') {
+    ctx.beginPath(); ctx.ellipse(-4, 7, 5, 4, -0.3, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(0.5, 6); ctx.lineTo(0.5, -9); ctx.lineTo(9, -6); ctx.stroke();
+  } else if (kind === 'globe') {
+    ctx.beginPath(); ctx.arc(0, 0, 10, 0, TAU); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(0, 0, 4.5, 10, 0, 0, TAU); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(10, 0); ctx.stroke();
+  } else if (kind === 'bird') {
+    ctx.beginPath(); ctx.ellipse(-1, 1, 8.5, 7, 0, 0, TAU); ctx.stroke();               // body
+    ctx.beginPath(); ctx.moveTo(7, -1); ctx.lineTo(12, 1); ctx.lineTo(7, 3.5); ctx.closePath(); ctx.fill();   // beak
+    ctx.beginPath(); ctx.moveTo(-5, 2); ctx.quadraticCurveTo(-3, -4, 2, 0); ctx.stroke();  // wing
+    ctx.beginPath(); ctx.arc(3, -2, 1.3, 0, TAU); ctx.fill();                              // eye
+  } else if (kind === 'lock') {
+    ctx.beginPath(); ctx.arc(0, -4, 7, Math.PI, 0); ctx.stroke();
+    roundRect(-10, -4, 20, 15, 3); ctx.fill();
+  } else if (kind === 'del') {
+    ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(-10, 0); ctx.moveTo(-3, -7); ctx.lineTo(-10, 0); ctx.lineTo(-3, 7); ctx.stroke();
+  } else if (kind === 'sliders') {
+    [[-7, -4], [0, 5], [7, -2]].forEach(([y, kx]) => {
+      ctx.beginPath(); ctx.moveTo(-10, y); ctx.lineTo(10, y); ctx.stroke();
+      ctx.beginPath(); ctx.arc(kx, y, 3, 0, TAU); ctx.fill();
+    });
+  } else if (kind === 'menu') {
+    [-6, 0, 6].forEach(y => { ctx.beginPath(); ctx.moveTo(-9, y); ctx.lineTo(9, y); ctx.stroke(); });
+  } else if (kind === 'tap') {
+    ctx.beginPath(); ctx.arc(0, 0, 3, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, 0, 7.5, 0, TAU); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, 12, -0.6, 0.6); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, 12, Math.PI - 0.6, Math.PI + 0.6); ctx.stroke();
+  } else if (kind === 'clock') {
+    ctx.beginPath(); ctx.arc(0, 0, 10, 0, TAU); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, -6); ctx.lineTo(0, 0); ctx.lineTo(5, 3); ctx.stroke();
+  } else if (kind === 'bot') {
+    roundRect(-9, -4, 18, 14, 4); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, -4); ctx.lineTo(0, -9); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, -10, 1.8, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(-4, 3, 2, 0, TAU); ctx.arc(4, 3, 2, 0, TAU); ctx.fill();
+  } else if (kind === 'bug') {
+    ctx.beginPath(); ctx.ellipse(0, 3, 5.5, 7.5, 0, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, -6, 3.5, 0, TAU); ctx.fill();
+    [-1, 1].forEach(s => [[-1, -6], [3, 0], [8, 6]].forEach(([y0, y1]) => {
+      ctx.beginPath(); ctx.moveTo(s * 5, y0 + 3); ctx.lineTo(s * 11, y1 + 3); ctx.stroke();
+    }));
+  } else if (kind === 'bolt') {
+    ctx.beginPath(); ctx.moveTo(3, -11); ctx.lineTo(-6, 2); ctx.lineTo(-1, 2); ctx.lineTo(-3, 11); ctx.lineTo(6, -3); ctx.lineTo(1, -3); ctx.closePath(); ctx.fill();
+  } else if (kind === 'disk') {
+    ctx.beginPath(); ctx.ellipse(0, -6, 9, 3.5, 0, 0, TAU); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-9, -6); ctx.lineTo(-9, 6); ctx.moveTo(9, -6); ctx.lineTo(9, 6); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(0, 6, 9, 3.5, 0, 0, Math.PI); ctx.stroke();
+  } else if (kind === 'box') {
+    roundRect(-9, -9, 18, 18, 3); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, 3.5, 0, TAU); ctx.stroke();
+  } else if (kind === 'sun') {
+    ctx.beginPath(); ctx.arc(0, 0, 4.5, 0, TAU); ctx.fill();
+    for (let i = 0; i < 8; i++) {
+      const a = i * Math.PI / 4;
+      ctx.beginPath(); ctx.moveTo(Math.cos(a) * 7.5, Math.sin(a) * 7.5); ctx.lineTo(Math.cos(a) * 11, Math.sin(a) * 11); ctx.stroke();
+    }
+  } else if (kind === 'eye') {
+    ctx.beginPath(); ctx.moveTo(-11, 0); ctx.quadraticCurveTo(0, -11, 11, 0); ctx.quadraticCurveTo(0, 11, -11, 0); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, 3.5, 0, TAU); ctx.fill();
+  } else if (kind === 'repeat') {
+    ctx.beginPath(); ctx.arc(0, 0, 8, 0.4, Math.PI * 1.4); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-9, -9); ctx.lineTo(-7, -2); ctx.lineTo(-13, -4); ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+}
+function drawChevron(x, y, col) {
+  ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(x - 4, y - 7); ctx.lineTo(x + 3, y); ctx.lineTo(x - 4, y + 7); ctx.stroke();
+  ctx.restore();
+}
+function uiCard(y, h) {
+  ctx.fillStyle = 'rgba(255,255,255,0.1)'; roundRect(24, y, 312, h, 12); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1.5; ctx.stroke();
+}
+// a row that opens a sub page: icon, title, current value, chevron
+function uiNavRow(y, icon, iconCol, title, value, valueCol, onTap) {
+  uiCard(y, 52);
+  drawIcon(icon, 52, y + 26, iconCol);
+  chunkyText(title, 80, y + 27, 17, '#ffffff', '#2a1f3d', 5, 'left');
+  chunkyText(value, 300, y + 27, 13, valueCol, '#2a1f3d', 4, 'right');
+  drawChevron(321, y + 26, 'rgba(255,255,255,0.6)');
+  UI.hits.push({ x: 24, y, w: 312, h: 52, fn: onTap });
+}
+// a row with an on/off switch on the right. o.sub: small second line under the title, o.disabled: dimmed, no taps
+function uiSwitchRow(y, icon, iconCol, title, on, onTap, o) {
+  o = o || {};
+  ctx.save(); if (o.disabled) ctx.globalAlpha = 0.4;
+  uiCard(y, 52);
+  drawIcon(icon, 52, y + 26, iconCol);
+  chunkyText(title, 80, y + (o.sub ? 20 : 27), 17, '#ffffff', '#2a1f3d', 5, 'left');
+  if (o.sub) {
+    let size = 10; ctx.font = `bold ${size}px ${FONT}`;
+    while (size > 8 && ctx.measureText(o.sub).width > 190) { size--; ctx.font = `bold ${size}px ${FONT}`; }
+    chunkyText(o.sub, 80, y + 38, size, 'rgba(255,255,255,0.62)', '#2a1f3d', 3, 'left');
+  }
+  ctx.fillStyle = on ? '#ffb800' : 'rgba(255,255,255,0.2)'; roundRect(284, y + 12, 40, 28, 14); ctx.fill();
+  ctx.strokeStyle = on ? '#7a4a00' : 'rgba(255,255,255,0.4)'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(on ? 310 : 298, y + 26, 10, 0, TAU); ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.restore();
+  if (!o.disabled) UI.hits.push({ x: 24, y, w: 312, h: 52, fn: onTap });
+}
+// a row with a - / + stepper on the right (time speed, sky)
+function uiStepRow(y, icon, iconCol, title, text, onMinus, onPlus, canMinus, canPlus, hot, disabled) {
+  ctx.save(); if (disabled) ctx.globalAlpha = 0.4;
+  uiCard(y, 52);
+  drawIcon(icon, 52, y + 26, iconCol);
+  chunkyText(title, 80, y + 27, 17, '#ffffff', '#2a1f3d', 5, 'left');
+  ctx.restore();
+  uiButton(200, y + 10, 32, 32, '-', onMinus, { size: 20, disabled: disabled || !canMinus });
+  uiButton(292, y + 10, 32, 32, '+', onPlus, { size: 20, disabled: disabled || !canPlus });
+  ctx.save(); if (disabled) ctx.globalAlpha = 0.4;
+  chunkyText(text, 262, y + 27, text.length > 5 ? 11 : 15, hot ? '#ffd83d' : '#ffffff', '#2a1f3d', 4);
+  ctx.restore();
+}
+// a row with a short value on the right instead of a switch (disabled rows are dimmed and ignore taps)
+function uiNavRowD(y, icon, iconCol, title, value, valueCol, onTap, disabled) {
+  if (!disabled) { uiNavRow(y, icon, iconCol, title, value, valueCol, onTap); return; }
+  ctx.save(); ctx.globalAlpha = 0.4;
+  uiCard(y, 52);
+  drawIcon(icon, 52, y + 26, iconCol);
+  chunkyText(title, 80, y + 27, 17, '#ffffff', '#2a1f3d', 5, 'left');
+  ctx.restore();
+}
+// a row where exactly one of several is picked
+function uiRadio(y, label, sel, onTap, o) {
+  o = o || {};
+  const col = o.col || '#ffd83d', h = o.h || 40;
+  ctx.save(); if (o.disabled) ctx.globalAlpha = 0.4;
+  ctx.fillStyle = sel ? 'rgba(255,216,61,0.14)' : 'rgba(255,255,255,0.08)'; roundRect(24, y, 312, h, 11); ctx.fill();
+  ctx.strokeStyle = sel ? col : 'rgba(255,255,255,0.2)'; ctx.lineWidth = sel ? 2.5 : 1.5; ctx.stroke();
+  ctx.strokeStyle = sel ? col : 'rgba(255,255,255,0.5)'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.arc(48, y + h / 2, 9, 0, TAU); ctx.stroke();
+  if (sel) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(48, y + h / 2, 4.5, 0, TAU); ctx.fill(); }
+  chunkyText(label, 70, y + h / 2 + 1, 15, '#ffffff', '#2a1f3d', 4, 'left');
+  ctx.restore();
+  if (!o.disabled) UI.hits.push({ x: 24, y, w: 312, h, fn: onTap });
+}
+
+function setLang(l) { SET.lang = l; saveSettings(); }
+function setMode(m) { SET.diff = m; saveSettings(); applyDifficulty(); syncBest(); }
+function cycleMode(dir) { setMode(MODES[(MODES.indexOf(SET.diff) + dir + MODES.length) % MODES.length]); }
+function bumpCustom(k, dir) {
+  const r = CUSTOM_RANGES[k];
+  SET.custom[k] = clamp(SET.custom[k] + dir * r.step, r.min, r.max);
+  saveSettings(); applyDifficulty();
+}
+function resumeGame() { G.paused = false; UI.screen = 'pause'; }
+// leaves the settings panel: from the main menu back to the menu, from a paused run back to the pause screen
+function closePanel() { UI.screen = 'pause'; UI.tab = 'menu'; UI.page = 'root'; UI.pin = ''; if (G.state === 'menu') G.paused = false; }
+function openMenuPanel() { Sound.unlock(); G.paused = true; UI.screen = 'panel'; UI.tab = 'menu'; UI.page = 'root'; UI.locked = false; }
+function openRunPanel() { UI.screen = 'panel'; UI.tab = 'menu'; UI.page = 'root'; UI.locked = true; }
+// BACK button of the panel: one step up (pin -> menu, sub page -> root), at the top it closes the panel
+function backTap() {
+  if (UI.tab === 'pin') { UI.tab = 'menu'; UI.pin = ''; return; }
+  if (UI.tab === 'menu' && UI.page !== 'root') { UI.page = 'root'; return; }
+  if (UI.tab === 'debug' && !SET.dbgClassic && UI.dpage !== 'root') { UI.dpage = 'root'; return; }
+  closePanel();
+}
+// holding the version text: straight to debug, or to the PIN pad until the PIN was entered
+function holdVersion() {
+  if (UI.screen !== 'panel') { UI.screen = 'panel'; UI.locked = G.state !== 'menu'; UI.page = 'root'; }
+  UI.dpage = 'root';
+  if (UI.unlocked) UI.tab = 'debug'; else { UI.tab = 'pin'; UI.pin = ''; UI.pinWrong = false; }
+}
+function pinKey(d) {
+  if (performance.now() < UI.pinLockUntil || UI.pin.length >= 6) return;
+  UI.pinWrong = false; UI.pin += d;
+  if (UI.pin.length < 6) return;
+  if (pinHash(UI.pin) === PIN_HASH) { UI.unlocked = true; UI.pinFails = 0; UI.pin = ''; UI.tab = 'debug'; UI.dpage = 'root'; Sound.newBest(); return; }
+  UI.pinWrong = true; UI.pinShake = performance.now(); UI.pinFails++;
+  if (UI.pinFails >= 5) { UI.pinFails = 0; UI.pinLockUntil = performance.now() + 30000; }     // five misses: wait 30 s
+  setTimeout(() => { UI.pin = ''; }, 350);                                                       // let the dots show first
+}
+function pinDel() { if (UI.pin.length < 6) UI.pin = UI.pin.slice(0, -1); }
+function debugAddScore() { G.score += 10; }          // debug mode never touches the records
+function debugResetBest() {
+  for (const m of MODES) {
+    bests[m] = 0; tops[m] = [];
+    try { localStorage.setItem(bestKey(m), '0'); localStorage.setItem(TOP_KEY + m, '[]'); } catch (e) {}
+  }
+  best = 0; G.newBest = false;
+}
+function debugResetMods() { DBG.god = DBG.hitbox = DBG.fps = DBG.bot = DBG.fakeWorld = DBG.allSkins = false; DBG.worldState = 0; DBG.timeScale = 1; DBG.sky = -1; }
+// wipes the autopilot's saved lists (both versions, every mode); the player's records stay
+function debugClearBot() {
+  for (const v of [1, 2, 3, 4]) for (const m of MODES) { botTops[v][m] = []; saveBotTops(v, m); }
+}
+
+// ---- settings pages: root list, then mode / sound / music ------------------------------------------------
+function drawMenuTab() {
+  const pg = UI.page, y0 = UI.unlocked ? 138 : 90, locked = UI.locked && G.state !== 'menu';
+  chunkyText(tr(pg === 'root' ? 'settings' : pg), W / 2, UI.unlocked ? 114 : 62, 28, '#ffffff', '#2a1f3d', 7);
+  if (pg === 'mode') drawModePage(y0, locked);
+  else if (pg === 'sound') drawSoundPage(y0);
+  else if (pg === 'music') drawMusicPage(y0);
+  else if (pg === 'interface') drawInterfacePage(y0);
+  else drawRootPage(y0);
+}
+function drawRootPage(y0) {
+  const open = p => () => { UI.page = p; };
+  const dim = 'rgba(255,255,255,0.55)';
+  uiNavRow(y0, 'mode', MODE_COL[SET.diff], tr('mode'), tr(SET.diff), MODE_COL[SET.diff], open('mode'));
+  uiNavRow(y0 + 60, 'sound', '#8fd3ff', tr('sound'), SET.sfxOn ? tr('sfx_' + SET.sfx) : tr('off'), SET.sfxOn ? '#ffd83d' : dim, open('sound'));
+  uiNavRow(y0 + 120, 'music', '#ff9ad5', tr('music'), SET.musicOn ? (SET.musicRandom ? tr('trk_random') : tr('trk_' + SET.track)) : tr('off'), SET.musicOn ? '#ffd83d' : dim, open('music'));
+  uiNavRow(y0 + 180, 'sliders', '#ffb347', tr('interface'), '', dim, open('interface'));
+  // language is only two choices, so it sits right in the list
+  const ly = y0 + 240;
+  uiCard(ly, 52);
+  drawIcon('globe', 52, ly + 26, '#9be668');
+  chunkyText(tr('language'), 80, ly + 27, 17, '#ffffff', '#2a1f3d', 5, 'left');
+  uiButton(216, ly + 10, 50, 32, 'EN', () => setLang('en'), { active: SET.lang === 'en', size: 14 });
+  uiButton(274, ly + 10, 50, 32, 'RU', () => setLang('ru'), { active: SET.lang === 'ru', size: 14 });
+  if (G.state !== 'menu') drawLeaveButton(y0 + 312);
+}
+// game over screen and records display
+function drawInterfacePage(y0) {
+  uiSwitchRow(y0, 'menu', '#8fd0ff', tr('menuBtnOpt'), SET.goMenuBtn, () => { SET.goMenuBtn = !SET.goMenuBtn; saveSettings(); }, { sub: tr('menuBtnSub') });
+  uiSwitchRow(y0 + 60, 'tap', '#ffb347', tr('tapRetry'), SET.tapRetry, () => { SET.tapRetry = !SET.tapRetry; saveSettings(); }, { sub: tr('tapRetrySub') });
+  uiLabel(tr('recView'), 24, y0 + 134);
+  REC_VIEWS.forEach((v, i) => uiRadio(y0 + 148 + i * 44, tr('rv_' + v), SET.recView === v,
+    () => { SET.recView = v; saveSettings(); }, { h: 38 }));
+}
+// red button that leaves a run for the main menu; the first tap only asks, the second one leaves
+function drawLeaveButton(y) {
+  const sure = performance.now() < UI.confirmUntil;
+  ctx.fillStyle = '#7a1e12'; roundRect(24, y + 4, 312, 44, 11); ctx.fill();
+  const g = ctx.createLinearGradient(0, y, 0, y + 44); g.addColorStop(0, '#ff7a5c'); g.addColorStop(1, '#e0442a');
+  ctx.fillStyle = g; roundRect(24, y, 312, 44, 11); ctx.fill();
+  ctx.strokeStyle = '#5a140a'; ctx.lineWidth = 3; ctx.stroke();
+  const label = sure ? tr('sure') : tr('toMenu');
+  let size = 18; ctx.font = `bold ${size}px ${FONT}`;
+  while (size > 10 && ctx.measureText(label).width > 290) { size--; ctx.font = `bold ${size}px ${FONT}`; }
+  chunkyText(label, W / 2, y + 23, size, '#ffffff', '#5a140a', 5);
+  UI.hits.push({ x: 24, y, w: 312, h: 44, fn: () => { if (sure) goMainMenu(); else UI.confirmUntil = performance.now() + 2500; } });
+}
+function drawModePage(y0, locked) {
+  MODES.forEach((m, i) => uiRadio(y0 + i * 42, tr(m), SET.diff === m, () => setMode(m), { col: MODE_COL[m], h: 36, disabled: locked && SET.diff !== m }));
+  // the numbers behind the mode: read-only for presets, editable only for custom and only outside a run
+  const p = diffParams(), edit = SET.diff === 'custom' && !locked, ny = y0 + 5 * 42 + 6;
+  ['gap', 'speed', 'spacing', 'gravity'].forEach((k, i) => {
+    const y = ny + i * 36, r = CUSTOM_RANGES[k], v = p[k];
+    uiRow(y, tr(k));
+    if (edit) uiStepper(y, String(v), () => bumpCustom(k, -1), () => bumpCustom(k, 1), v > r.min, v < r.max, true);
+    else chunkyText(String(v), 262, y + 17, 15, 'rgba(255,255,255,0.7)', '#2a1f3d', 4);
+  });
+  const note = locked ? tr('lockedNote') : SET.diff === 'hardcore' ? tr('hcNote') : SET.diff === 'custom' ? tr('customNote') : '';
+  if (note) chunkyText(note, W / 2, ny + 4 * 36 + 10, 11, '#ffd83d', '#4a2a00', 3);
+}
+function drawSoundPage(y0) {
+  uiSwitchRow(y0, 'sound', '#8fd3ff', tr('sound'), SET.sfxOn, () => { SET.sfxOn = !SET.sfxOn; saveSettings(); Sound.preview(); });
+  uiLabel(tr('variant'), 24, y0 + 74);
+  SFX_NAMES.forEach((n, i) => uiRadio(y0 + 88 + i * 36, tr('sfx_' + n), SET.sfx === n,
+    () => { SET.sfx = n; saveSettings(); Sound.preview(); }, { disabled: !SET.sfxOn, h: 32 }));
+}
+function drawMusicPage(y0) {
+  uiSwitchRow(y0, 'music', '#ff9ad5', tr('music'), SET.musicOn, () => { SET.musicOn = !SET.musicOn; saveSettings(); Sound.music.sync(); });
+  uiSwitchRow(y0 + 60, 'repeat', '#c58bff', tr('musicAuto'), SET.musicAuto, () => { SET.musicAuto = !SET.musicAuto; saveSettings(); }, { sub: tr('musicAutoSub') });
+  uiLabel(tr('track'), 24, y0 + 134);
+  // picking a track also switches the music on, so you hear what you picked; with auto-switch the highlight follows the playing track
+  TRACK_NAMES.forEach((n, i) => uiRadio(y0 + 146 + i * 32, tr('trk_' + n), !SET.musicRandom && SET.track === n,
+    () => { SET.track = n; SET.musicRandom = false; SET.musicOn = true; saveSettings(); Sound.music.sync(); }, { h: 28 }));
+  // "random": switches to a different track right away, and every later start or switch picks a random one too
+  uiRadio(y0 + 146 + TRACK_NAMES.length * 32, tr('trk_random'), SET.musicRandom, () => {
+    const others = TRACK_NAMES.filter(n => n !== SET.track);
+    SET.track = others[Math.floor(Math.random() * others.length)];
+    SET.musicRandom = true; SET.musicOn = true; saveSettings(); Sound.music.sync();
+  }, { h: 28 });
+}
+
+// ---- debug tab: pages in the settings style (default), or the old compact list (SET.dbgClassic) ------------
+// Everything below the master switch does nothing until debug mode is on, and records are not saved while it is.
+function drawDebugTab() {
+  if (SET.dbgClassic) drawDebugClassic(); else drawDebugPages();
+}
+const DBG_TITLES = { root: 'debug', cheats: 'dbgCheats', time: 'dbgTime', bot: 'bot', data: 'dbgData' };
+function drawDebugPages() {
+  const on = DBG.on, y0 = 138, pg = UI.dpage;
+  chunkyText(tr(DBG_TITLES[pg] || 'debug'), W / 2, 114, 28, '#ffffff', '#2a1f3d', 7);
+  if (pg === 'cheats') drawDbgCheats(y0, on);
+  else if (pg === 'time') drawDbgTime(y0, on);
+  else if (pg === 'bot') drawDbgBot(y0, on);
+  else if (pg === 'data') drawDbgData(y0, on);
+  else drawDbgRoot(y0, on);
+}
+function drawDbgRoot(y0, on) {
+  const dim = 'rgba(255,255,255,0.55)', go = p => () => { UI.dpage = p; };
+  uiSwitchRow(y0, 'bug', '#ff8a7a', tr('debugMode'), on, () => { DBG.on = !DBG.on; }, { sub: tr(on ? 'noSaveShort' : 'debugFirst') });
+  const cheats = ['god', 'hitbox', 'fps'].filter(k => DBG[k]).length;
+  uiNavRowD(y0 + 60, 'bolt', '#ffd83d', tr('dbgCheats'), cheats ? cheats + ' ' + tr('on') : tr('off'), cheats ? '#ffd83d' : dim, go('cheats'), !on);
+  const ts = DBG.timeScale !== 1, sk = DBG.sky >= 0;
+  uiNavRowD(y0 + 120, 'clock', '#8fd3ff', tr('dbgTime'), ts ? DBG.timeScale + 'x' : sk ? tr(SKY_KEYS[DBG.sky + 1]) : '', '#ffd83d', go('time'), !on);
+  uiNavRowD(y0 + 180, 'bot', '#9be668', tr('bot'), DBG.bot ? botLabel(SET.bot.ver) : tr('off'), DBG.bot ? '#ffd83d' : dim, go('bot'), !on);
+  uiNavRowD(y0 + 240, 'disk', '#c58bff', tr('dbgData'), '', dim, go('data'), !on);
+  uiSwitchRow(y0 + 300, 'sliders', '#ffb347', tr('classicView'), SET.dbgClassic, () => { SET.dbgClassic = true; saveSettings(); }, { sub: tr('classicSub') });
+}
+function drawDbgCheats(y0, on) {
+  [['god', 'god', 'bolt', '#ffd83d'], ['hitboxes', 'hitbox', 'box', '#ff8a7a'], ['fps', 'fps', 'mode', '#8fd3ff']].forEach(([label, key, icon, col], i) => {
+    uiSwitchRow(y0 + i * 60, icon, col, tr(label), on && DBG[key], () => { DBG[key] = !DBG[key]; }, { disabled: !on });
+  });
+  uiSwitchRow(y0 + 180, 'bird', '#ffd83d', tr('allSkins'), on && DBG.allSkins, () => { DBG.allSkins = !DBG.allSkins; },
+    { sub: tr('allSkinsSub'), disabled: !on });
+}
+function drawDbgTime(y0, on) {
+  const ti = TIME_SCALES.indexOf(DBG.timeScale), si = DBG.sky + 1;
+  uiStepRow(y0, 'clock', '#8fd3ff', tr('timeSpeed'), DBG.timeScale + 'x', () => { DBG.timeScale = TIME_SCALES[ti - 1]; }, () => { DBG.timeScale = TIME_SCALES[ti + 1]; },
+    ti > 0, ti < TIME_SCALES.length - 1, DBG.timeScale !== 1, !on);
+  uiStepRow(y0 + 60, 'sun', '#ffd83d', tr('sky'), tr(SKY_KEYS[si]), () => { DBG.sky--; }, () => { DBG.sky++; },
+    si > 0, si < SKY_KEYS.length - 1, DBG.sky >= 0, !on);
+}
+// a row with two or three buttons on the right (autopilot version)
+function uiChoiceRow(y, icon, iconCol, title, sub, choices, disabled) {
+  ctx.save(); if (disabled) ctx.globalAlpha = 0.4;
+  uiCard(y, 52);
+  drawIcon(icon, 52, y + 26, iconCol);
+  chunkyText(title, 80, y + 20, 17, '#ffffff', '#2a1f3d', 5, 'left');
+  chunkyText(sub, 80, y + 38, 10, 'rgba(255,255,255,0.62)', '#2a1f3d', 3, 'left');
+  ctx.restore();
+  const n = choices.length, bw = n > 3 ? 38 : n > 2 ? 44 : 50, step = bw + (n > 3 ? 3 : 8);   // more buttons get narrower to stay clear of the title
+  choices.forEach((c, i) => uiButton(332 - (n - i) * step, y + 10, bw, 32, c.label, c.fn, { active: c.active, size: n > 3 ? 12 : 14, disabled }));
+}
+function drawDbgBot(y0, on) {
+  const b = SET.bot, v = b.ver, st = DBG.stats[v], dim = !on;
+  const save = () => saveSettings();
+  uiSwitchRow(y0, 'bot', '#9be668', tr('bot'), on && DBG.bot, () => { DBG.bot = !DBG.bot; }, { disabled: dim });
+  uiChoiceRow(y0 + 60, 'sliders', '#ffb347', tr('botVer'), tr('bot' + v),
+    [1, 2, 3, 4].map(n => ({ label: botLabel(n), active: v === n, fn: () => { b.ver = n; save(); } })), dim);
+  uiSwitchRow(y0 + 120, 'repeat', '#c58bff', tr('botRestart'), b.restart, () => { b.restart = !b.restart; save(); }, { disabled: dim });
+  uiSwitchRow(y0 + 180, 'disk', '#8fd3ff', tr('botSave'), b.save, () => { b.save = !b.save; save(); }, { sub: tr('botSaveSub'), disabled: dim });
+  uiSwitchRow(y0 + 240, 'eye', '#ff9ad5', tr('botShow'), b.show, () => { b.show = !b.show; save(); }, { sub: tr('botShowSub'), disabled: dim });
+  // results of this session for the chosen version: the numbers to compare v1 with v2
+  const y = y0 + 300;
+  ctx.save(); if (dim) ctx.globalAlpha = 0.4;
+  uiCard(y, 56);
+  chunkyText(tr('botRuns') + ' ' + st.runs + '   ' + tr('botAvg') + ' ' + (st.runs ? (st.sum / st.runs).toFixed(1) : '0'), 40, y + 20, 13, '#ffffff', '#2a1f3d', 4, 'left');
+  chunkyText(tr('best') + ' ' + st.best, 40, y + 40, 13, '#ffd83d', '#4a2a00', 4, 'left');
+  ctx.restore();
+  uiButton(230, y + 12, 94, 32, tr('botReset'), () => { DBG.stats[v] = { runs: 0, sum: 0, best: 0 }; }, { size: 12, disabled: dim });
+}
+function drawDbgData(y0, on) {
+  const now = performance.now();
+  uiButton(24, y0, 312, 44, tr('scorePlus'), debugAddScore, { size: 16, disabled: !on });
+  const r1 = now < UI.resetUntil, r2 = now < UI.botClearUntil;
+  uiButton(24, y0 + 56, 312, 44, r1 ? tr('tapAgain') : tr('resetBest'),
+    () => { if (r1) { debugResetBest(); UI.resetUntil = 0; } else UI.resetUntil = performance.now() + 2500; }, { size: 16, disabled: !on, active: r1 });
+  uiButton(24, y0 + 112, 312, 44, r2 ? tr('tapAgain') : tr('botClear'),
+    () => { if (r2) { debugClearBot(); UI.botClearUntil = 0; } else UI.botClearUntil = performance.now() + 2500; }, { size: 16, disabled: !on, active: r2 });
+  uiButton(24, y0 + 168, 312, 44, tr('resetMods'), debugResetMods, { size: 16, disabled: !on });
+  uiSwitchRow(y0 + 228, 'globe', '#6ec1ff', tr('fakeWorld'), DBG.fakeWorld, () => { DBG.fakeWorld = !DBG.fakeWorld; },
+    { sub: tr('fakeWorldSub'), disabled: !on });
+  uiChoiceRow(y0 + 288, 'repeat', '#c58bff', tr('wstate'), tr('wstateSub'),
+    [['ws0', 0], ['ws1', 1], ['ws2', 2], ['ws3', 3]].map(([k, n]) => ({ label: tr(k), active: DBG.worldState === n, fn: () => { DBG.worldState = n; UI.worldRetryAt = 0; } })), !on);
+}
+// the old compact list, 13 rows of 28 px: for anyone who liked everything on one screen
+function drawDebugClassic() {
+  const on = DBG.on, ry = i => 96 + i * 32, b = SET.bot;
+  const row = (i, label) => {
+    ctx.save(); if (!on && i > 0) ctx.globalAlpha = 0.45;
+    ctx.fillStyle = 'rgba(255,255,255,0.08)'; roundRect(24, ry(i), 312, 28, 8); ctx.fill();
+    chunkyText(label, 34, ry(i) + 15, 12, '#ffffff', '#2a1f3d', 4, 'left');
+    ctx.restore();
+  };
+  const sw = (i, label, val, fn, enabled) => {
+    row(i, label);
+    uiButton(246, ry(i) + 1, 82, 26, tr(val ? 'on' : 'off'), fn, { active: val && enabled, size: 12, disabled: !enabled });
+  };
+  const step = (i, label, text, minus, plus, canMinus, canPlus, hot) => {
+    row(i, label);
+    uiButton(196, ry(i) + 1, 30, 26, '-', minus, { size: 18, disabled: !on || !canMinus });
+    uiButton(298, ry(i) + 1, 30, 26, '+', plus, { size: 18, disabled: !on || !canPlus });
+    ctx.save(); if (!on) ctx.globalAlpha = 0.45;
+    chunkyText(text, 262, ry(i) + 15, text.length > 5 ? 11 : 14, hot ? '#ffd83d' : '#ffffff', '#2a1f3d', 4);
+    ctx.restore();
+  };
+  sw(0, tr('debugMode'), on, () => { DBG.on = !DBG.on; }, true);
+  sw(1, tr('god'), DBG.god, () => { DBG.god = !DBG.god; }, on);
+  sw(2, tr('hitboxes'), DBG.hitbox, () => { DBG.hitbox = !DBG.hitbox; }, on);
+  sw(3, tr('fps'), DBG.fps, () => { DBG.fps = !DBG.fps; }, on);
+  const ti = TIME_SCALES.indexOf(DBG.timeScale), si = DBG.sky + 1;
+  step(4, tr('timeSpeed'), DBG.timeScale + 'x', () => { DBG.timeScale = TIME_SCALES[ti - 1]; }, () => { DBG.timeScale = TIME_SCALES[ti + 1]; },
+    ti > 0, ti < TIME_SCALES.length - 1, DBG.timeScale !== 1);
+  step(5, tr('sky'), tr(SKY_KEYS[si]), () => { DBG.sky--; }, () => { DBG.sky++; }, si > 0, si < SKY_KEYS.length - 1, DBG.sky >= 0);
+  sw(6, tr('bot'), DBG.bot, () => { DBG.bot = !DBG.bot; }, on);
+  step(7, tr('bot') + ' ' + tr('botVer'), botLabel(b.ver), () => { b.ver--; saveSettings(); }, () => { b.ver++; saveSettings(); }, b.ver > 1, b.ver < 4, true);
+  sw(8, tr('botRestart'), b.restart, () => { b.restart = !b.restart; saveSettings(); }, on);
+  sw(9, tr('botSave'), b.save, () => { b.save = !b.save; saveSettings(); }, on);
+  sw(10, tr('botShow'), b.show, () => { b.show = !b.show; saveSettings(); }, on);
+  const bw = 98, by = ry(11) + 1, r1 = performance.now() < UI.resetUntil;
+  uiButton(24, by, bw, 26, tr('scorePlus'), debugAddScore, { size: 12, disabled: !on });
+  uiButton(130, by, bw, 26, r1 ? tr('tapAgain') : tr('resetBest'), () => { if (r1) { debugResetBest(); UI.resetUntil = 0; } else UI.resetUntil = performance.now() + 2500; }, { size: 12, disabled: !on, active: r1 });
+  uiButton(236, by, bw, 26, tr('resetMods'), debugResetMods, { size: 12, disabled: !on });
+  row(12, tr('classicView'));
+  uiButton(246, ry(12) + 1, 82, 26, tr('on'), () => { SET.dbgClassic = false; saveSettings(); }, { active: true, size: 12 });
+}
+
+// 6 digit PIN pad. Wrong PIN shakes the dots; five misses in a row lock it for 30 s.
+function drawPinTab() {
+  const now = performance.now(), wait = Math.ceil((UI.pinLockUntil - now) / 1000);
+  chunkyText(tr('pinTitle'), W / 2, 62, 28, '#ffffff', '#2a1f3d', 7);
+  const bad = UI.pinWrong || wait > 0;
+  chunkyText(wait > 0 ? tr('pinWait') + ' ' + wait + ' s' : UI.pinWrong ? tr('pinWrong') : tr('pinHint'),
+    W / 2, 98, 13, bad ? '#ff8a7a' : '#ffd83d', '#4a2a00', 4);
+  const sh = now - UI.pinShake < 350 ? Math.sin((now - UI.pinShake) / 18) * 8 : 0;
+  for (let i = 0; i < 6; i++) {
+    const x = W / 2 + (i - 2.5) * 30 + sh;
+    ctx.lineWidth = 2.5; ctx.strokeStyle = bad ? '#ff8a7a' : 'rgba(255,255,255,0.7)';
+    ctx.beginPath(); ctx.arc(x, 140, 9, 0, TAU); ctx.stroke();
+    if (i < UI.pin.length) { ctx.fillStyle = UI.pinWrong ? '#ff8a7a' : '#ffd83d'; ctx.beginPath(); ctx.arc(x, 140, 5.5, 0, TAU); ctx.fill(); }
+  }
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'];
+  keys.forEach((k, i) => {
+    if (!k) return;
+    const x = 56 + (i % 3) * 86, y = 178 + Math.floor(i / 3) * 62;
+    if (k === 'del') { uiButton(x, y, 76, 52, '', pinDel, {}); drawIcon('del', x + 38, y + 26, '#ffffff'); }
+    else uiButton(x, y, 76, 52, k, () => pinKey(k), { size: 26 });
+  });
+}
+
+// The plain pause screen as it always was, plus the version text at the bottom: tap it to open the panel.
+function drawPauseOverlay() {
+  UI.hits = [];
+  ctx.fillStyle = 'rgba(10,8,30,0.55)'; ctx.fillRect(0, 0, W, H);
+  chunkyText(tr('paused'), W / 2, 280, 52, '#ffffff', '#2a1f3d', 9);
+  chunkyText(tr('tapToResume'), W / 2, 330, SET.lang === 'ru' ? 17 : 20, '#ffd83d', '#6a3a00', 5);
+  drawPauseButton();
+  drawVersion(openRunPanel);
+}
+
+// Version text at the bottom: a tap runs tapFn, holding it for HOLD_MS opens the debug menu (PIN first).
+function drawVersion(tapFn) {
+  chunkyText('v' + VERSION, W / 2, 614, 13, 'rgba(255,255,255,0.7)', '#2a1f3d', 3);
+  UI.hits.push({ x: W / 2 - 60, y: 598, w: 120, h: 40, tag: 'ver', fn: tapFn, hold: holdVersion });
+  const pr = UI.press;
+  if (pr && pr.tag === 'ver' && !pr.fired) {          // progress bar while the finger stays down
+    const k = clamp((performance.now() - pr.t0) / HOLD_MS, 0, 1);
+    ctx.fillStyle = 'rgba(255,255,255,0.25)'; roundRect(W / 2 - 40, 627, 80, 5, 2.5); ctx.fill();
+    if (k > 0.05) { ctx.fillStyle = '#ffd83d'; roundRect(W / 2 - 40, 627, 80 * k, 5, 2.5); ctx.fill(); }
+  }
+}
+
+// Settings panel. The MENU / DEBUG tabs only show once the debug PIN was entered.
+function drawPanel() {
+  UI.hits = [];
+  ctx.fillStyle = 'rgba(10,8,30,0.94)'; ctx.fillRect(0, 0, W, H);     // dark enough that the score underneath does not show through
+  if (G.state !== 'menu') drawPauseButton();
+  if (UI.tab === 'debug' && !UI.unlocked) UI.tab = 'menu';
+  if (UI.unlocked && UI.tab !== 'pin') {
+    uiButton(24, 54, 152, 34, tr('tabMenu'), () => { UI.tab = 'menu'; }, { active: UI.tab === 'menu', size: 15 });
+    uiButton(184, 54, 152, 34, tr('tabDebug'), () => { UI.tab = 'debug'; UI.dpage = 'root'; }, { active: UI.tab === 'debug', size: 15 });
+  }
+  if (UI.tab === 'pin') drawPinTab(); else if (UI.tab === 'debug') drawDebugTab(); else drawMenuTab();
+  uiButton(W / 2 - 95, 520, 190, 48, tr('back'), backTap, { active: true, size: 24 });
+  drawVersion(function () {});
+}
+
+// Used for every tap while the game is paused with the panel open or in the main menu.
+function hitAt(px, py) {
+  for (let i = UI.hits.length - 1; i >= 0; i--) if (inRect(px, py, UI.hits[i])) return UI.hits[i];
+  return null;
+}
+// A tap runs at once. A hit with a hold action waits: released early it is a tap, held long enough it fires hold().
+function pressHit(h) {
+  Sound.unlock();
+  if (!h.hold) { h.fn(); return; }
+  const p = { h, tag: h.tag, t0: performance.now(), fired: false, timer: 0 };
+  p.timer = setTimeout(() => { if (UI.press === p) { p.fired = true; h.hold(); } }, HOLD_MS);
+  UI.press = p;
+}
+function releasePress(cancel) {
+  const p = UI.press;
+  if (!p) return;
+  clearTimeout(p.timer); UI.press = null;
+  if (!p.fired && !cancel) p.h.fn();
+}
+
+function drawArrow(x, y, dir, col) {
+  ctx.save(); ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = '#2a1f3d'; ctx.fillStyle = col;
+  ctx.beginPath(); ctx.moveTo(x + dir * 9, y); ctx.lineTo(x - dir * 7, y - 12); ctx.lineTo(x - dir * 7, y + 12); ctx.closePath();
+  ctx.stroke(); ctx.fill(); ctx.restore();
+}
+// Main menu only: gear, mode switcher with the record of that mode, prototype of future buttons.
+function drawMenuExtras() {
+  UI.hits = [];
+  const g = G.pauseBtn;
+  drawGearButton();
+  UI.hits.push({ x: g.x - 6, y: g.y - 6, w: g.w + 12, h: g.h + 12, fn: openMenuPanel });
+  const m = SET.diff, col = MODE_COL[m], top = 426;
+  ctx.fillStyle = 'rgba(10,8,30,0.5)'; roundRect(36, top, 288, 84, 16); ctx.fill();
+  ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.stroke();
+  UI.hits.push({ x: 36, y: top, w: 288, h: 84, fn: function () {} });     // a tap on the card never starts a run
+  drawArrow(68, top + 30, -1, col); drawArrow(292, top + 30, 1, col);
+  UI.hits.push({ x: 36, y: top, w: 76, h: 62, fn: () => cycleMode(-1) });
+  UI.hits.push({ x: 248, y: top, w: 76, h: 62, fn: () => cycleMode(1) });
+  chunkyText(tr(m), W / 2, top + 29, 28, col, '#2a1f3d', 7);
+  chunkyText(tr('best') + ' ' + best, W / 2, top + 58, 16, '#ffffff', '#2a1f3d', 5);
+  MODES.forEach((mm, i) => {
+    ctx.fillStyle = mm === m ? col : 'rgba(255,255,255,0.35)';
+    ctx.beginPath(); ctx.arc(W / 2 + (i - 2) * 14, top + 75, 3, 0, TAU); ctx.fill();
+  });
+  const openRecords = () => { UI.records = true; UI.recTab = 'mine'; UI.recMode = SET.diff; };
+  if (DBG.on) {          // skins are only a prototype for now, visible in debug mode
+    uiButton(36, 522, 138, 34, tr('skins'), () => { UI.skins = true; UI.skinSel = SET.skin.id; UI.skinVar = SET.skin.v; }, { size: 14 });
+    uiButton(186, 522, 138, 34, tr('records'), openRecords, { size: 14 });
+  } else {
+    uiButton(110, 522, 140, 34, tr('records'), openRecords, { size: 14 });
+  }
+}
+
+// ---- records screen: top 10 runs per mode on this device, plus a placeholder for online records ----------
+function fmtDate(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  return d.getDate() + ' ' + MONTHS[SET.lang][d.getMonth()];
+}
+const pad2 = n => (n < 10 ? '0' : '') + n;
+// run length as m:ss; entries from before run times were stored have none
+function fmtDur(t) { return isFinite(t) ? Math.floor(t / 60) + ':' + pad2(Math.floor(t % 60)) : '-'; }
+// the right-hand column of a record row, as chosen in settings (Interface: Records show)
+function fmtRec(r) {
+  if (SET.recView === 'duration') return fmtDur(r.t);
+  if (!r.d) return '';
+  if (SET.recView === 'datetime') { const d = new Date(r.d); return fmtDate(r.d) + '  ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+  return fmtDate(r.d);
+}
+function drawRecords() {
+  UI.hits = [{ x: 0, y: 0, w: W, h: H, fn: function () {} }];          // a tap outside the buttons does nothing
+  ctx.fillStyle = 'rgba(10,8,30,0.93)'; ctx.fillRect(0, 0, W, H);
+  const bv = botView();            // debug checkbox: show the autopilot's lists instead of the player's
+  chunkyText(bv ? tr('recBot') + ' ' + botLabel(SET.bot.ver) : tr('records'), W / 2, 32, 30, bv ? '#9be668' : '#ffd83d', bv ? '#1e4a14' : '#6a3a00', 7);
+  uiButton(24, 54, 152, 34, tr('mine'), () => { UI.recTab = 'mine'; }, { active: UI.recTab === 'mine', size: 15 });
+  uiButton(184, 54, 152, 34, tr('world'), () => { UI.recTab = 'world'; }, { active: UI.recTab === 'world', size: 15 });
+  if (UI.recTab === 'world') drawWorldRecords(); else drawMyRecords();
+  uiButton(W / 2 - 95, 540, 190, 46, tr('back'), () => { UI.records = false; }, { active: true, size: 24 });
+}
+function drawMyRecords() {
+  const cycle = d => () => { UI.recMode = MODES[(MODES.indexOf(UI.recMode) + d + MODES.length) % MODES.length]; };
+  const m = UI.recMode, col = MODE_COL[m], list = recList(m);
+  // mode selector with arrows, like the card in the main menu
+  ctx.fillStyle = 'rgba(255,255,255,0.08)'; roundRect(36, 98, 288, 40, 12); ctx.fill();
+  ctx.strokeStyle = col; ctx.lineWidth = 2.5; ctx.stroke();
+  drawArrow(64, 118, -1, col); drawArrow(296, 118, 1, col);
+  UI.hits.push({ x: 36, y: 98, w: 70, h: 40, fn: cycle(-1) }, { x: 254, y: 98, w: 70, h: 40, fn: cycle(1) });
+  chunkyText(tr(m), W / 2, 119, 22, col, '#2a1f3d', 6);
+  const max = Math.max(1, list.length ? list[0].s : 1), medals = ['gold', 'silver', 'bronze'];
+  for (let i = 0; i < 10; i++) {
+    const y = 148 + i * 38, r = list[i];
+    ctx.fillStyle = r ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.04)'; roundRect(24, y, 312, 34, 9); ctx.fill();
+    if (r) {          // a bar in the mode colour shows the score against the best one
+      ctx.fillStyle = rgb(hexToRgb(col), 0.26); roundRect(24, y, Math.max(60, 312 * r.s / max), 34, 9); ctx.fill();
+    }
+    // rank badge: medal colours for the podium
+    const bx = 46, by = y + 17;
+    if (r && i < 3) {
+      const md = MEDALS[medals[i]], g = ctx.createRadialGradient(bx - 3, by - 3, 1, bx, by, 13);
+      g.addColorStop(0, md.a); g.addColorStop(1, md.b);
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(bx, by, 13, 0, TAU); ctx.fill();
+      ctx.strokeStyle = md.ring; ctx.lineWidth = 2; ctx.stroke();
+      chunkyText(String(i + 1), bx, by + 1, 14, '#ffffff', md.ring, 3);
+    } else {
+      chunkyText(String(i + 1), bx, by + 1, 14, r ? '#ffffff' : 'rgba(255,255,255,0.3)', '#2a1f3d', 3);
+    }
+    if (r) {
+      chunkyText(String(r.s), 74, by + 1, 21, '#ffffff', '#2a1f3d', 5, 'left');
+      chunkyText(fmtRec(r), 324, by + 1, 12, 'rgba(255,255,255,0.75)', '#2a1f3d', 3, 'right');
+    } else {
+      chunkyText('-', 74, by + 1, 18, 'rgba(255,255,255,0.3)', '#2a1f3d', 3, 'left');
+    }
+  }
+  if (!list.length) chunkyText(tr('empty'), W / 2, 330, 18, '#ffd83d', '#4a2a00', 5);
+}
+// placeholder for the online list: grey bars with a moving shine, and a card saying it is coming
+function drawWorldRecords() {
+  if (DBG.on && DBG.fakeWorld) { drawFakeWorld(); return; }          // debug: test list instead of the placeholder
+  for (let i = 0; i < 8; i++) drawSkelRow(104 + i * 48, 40, i);
+  ctx.fillStyle = 'rgba(10,8,30,0.88)'; roundRect(40, 236, 280, 140, 16); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2; ctx.stroke();
+  drawIcon('lock', W / 2, 270, '#ffd83d');
+  chunkyText(tr('worldTitle'), W / 2, 310, 20, '#ffffff', '#2a1f3d', 5);
+  chunkyText(tr('worldNote'), W / 2, 338, 11, '#ffd83d', '#4a2a00', 3);
+  chunkyText(tr('soon'), W / 2, 358, 13, 'rgba(255,255,255,0.7)', '#2a1f3d', 3);
+}
+
+// ---- skins prototype (debug only): themed birds drawn in code. Nothing here touches the real bird. ----------
+// a/b: body gradient, belly, wing, tail, line: outline, beak. n1/n2: dove neck sheen, eye: dove eye ring.
+// have: unlocked in the mock-up; req: [mode, score] shown on locked ones (the real rule would be a record per mode).
+const SKINS = [
+  { id: 'classic', have: true, name: { en: 'CLASSIC', ru: 'КЛАССИКА' }, vars: [
+    { n: { en: 'GOLD', ru: 'ЖЁЛТЫЙ' }, a: '#ffe25a', b: '#f39a12', belly: '#fff2c2', wing: '#ffd23f', tail: '#f0a020', line: '#7a4a05', beak: '#ff7a1a' }] },
+  { id: 'dove', have: true, name: { en: 'DOVE', ru: 'ГОЛУБЬ' }, vars: [
+    { n: { en: 'CITY', ru: 'ГОРОДСКОЙ' }, a: '#c9d1db', b: '#8d98a6', belly: '#e3e8ee', wing: '#a6b0bd', tail: '#8791a0', line: '#3b4350', beak: '#5a4a4a', n1: '#3fcf9a', n2: '#b36bff', eye: '#ff8a2a' },
+    { n: { en: 'WHITE', ru: 'БЕЛЫЙ' }, a: '#ffffff', b: '#d3dae6', belly: '#ffffff', wing: '#e4e9f3', tail: '#cdd5e2', line: '#6b7585', beak: '#f08a8a', eye: '#3a3a44' },
+    { n: { en: 'SLATE', ru: 'СИЗЫЙ' }, a: '#9db3cf', b: '#556f93', belly: '#c2d0e2', wing: '#7088aa', tail: '#5a7498', line: '#1f2f44', beak: '#4a3f3f', n1: '#6fe0c0', n2: '#8a7bff', eye: '#ff8a2a' },
+    { n: { en: 'BROWN', ru: 'БУРЫЙ' }, a: '#c99870', b: '#8a5a3c', belly: '#e6c8a4', wing: '#a77249', tail: '#855530', line: '#3a2210', beak: '#4a3a30', n1: '#e0b050', n2: '#c0603a', eye: '#ffb02e' }] },
+  { id: 'cat', have: true, name: { en: 'CAT BIRD', ru: 'КОТОПТИЦА' }, vars: [
+    { n: { en: 'GINGER', ru: 'РЫЖИЙ' }, a: '#ffbd7a', b: '#e27a1c', belly: '#fff0dc', wing: '#f0903a', tail: '#d4691a', line: '#6a3208', beak: '#ff8fa3' },
+    { n: { en: 'GREY', ru: 'СЕРЫЙ' }, a: '#d3d8e0', b: '#8b929e', belly: '#f0f2f6', wing: '#9aa1ad', tail: '#7b828e', line: '#363b46', beak: '#ff9fb2' }] },
+  { id: 'hero', have: false, req: ['hardcore', 20], name: { en: 'MASKED HERO', ru: 'ГЕРОЙ В МАСКЕ' }, vars: [
+    { n: { en: 'TEAL', ru: 'БИРЮЗОВЫЙ' }, a: '#6ae6d6', b: '#1c9aa8', belly: '#d9fbf6', wing: '#17b8a2', tail: '#0f7d8a', line: '#073a44', beak: '#ffcc33' }] },
+  { id: 'ninja', have: false, req: ['hard', 40], name: { en: 'NINJA', ru: 'НИНДЗЯ' }, vars: [
+    { n: { en: 'NIGHT', ru: 'НОЧНОЙ' }, a: '#555b78', b: '#23263a', belly: '#3d425c', wing: '#2e3248', tail: '#1c1e2e', line: '#0b0c14', beak: '#e8a33a' }] },
+  { id: 'pirate', have: false, req: ['normal', 60], name: { en: 'PIRATE', ru: 'ПИРАТ' }, vars: [
+    { n: { en: 'PARROT', ru: 'ПОПУГАЙ' }, a: '#f06a55', b: '#b03022', belly: '#ffd9b8', wing: '#2f7bd6', tail: '#2f7bd6', line: '#4a1008', beak: '#f2b020' }] },
+  { id: 'astro', have: false, req: ['easy', 100], name: { en: 'ASTRONAUT', ru: 'АСТРОНАВТ' }, vars: [
+    { n: { en: 'WHITE', ru: 'БЕЛЫЙ' }, a: '#f4f7fb', b: '#c3cad6', belly: '#ffffff', wing: '#dde3ee', tail: '#b0b8c6', line: '#3c4558', beak: '#ffa030' }] },
+];
+// ownership is still a mock-up flag; the debug switch "all skins" opens every one so they can be tried in a run
+const skinOwned = sk => sk.have || (DBG.on && DBG.allSkins);
+const skinReq = sk => (skinOwned(sk) ? tr('unlocked') : tr(sk.req[0]) + ' ' + sk.req[1]);
+// the skin the real bird wears, or null for the classic look (also when the worn one is not available any more)
+function wornSkin() {
+  const sk = SKINS.find(s => s.id === SET.skin.id);
+  return sk && sk.id !== 'classic' && skinOwned(sk) ? { sk, vi: Math.min(SET.skin.v, sk.vars.length - 1) } : null;
+}
+function lockIcon(x, y, s, col) { ctx.save(); ctx.translate(x, y); ctx.scale(s, s); drawIcon('lock', 0, 0, col); ctx.restore(); }
+// text that shrinks until it fits maxW
+function fitText(txt, x, y, maxW, size, fill, stroke, lw, align) {
+  while (size > 8) { ctx.font = `bold ${size}px ${FONT}`; if (ctx.measureText(txt).width <= maxW) break; size--; }
+  chunkyText(txt, x, y, size, fill, stroke, lw, align);
+}
+const strokeShape = (line, w) => { ctx.strokeStyle = line; ctx.lineWidth = w; ctx.stroke(); };
+// t drives the idle flap; the real bird passes its own wing angle as wingA instead
+function drawSkinBird(sk, vi, cx, cy, sc, t, wingA) {
+  const v = sk.vars[vi] || sk.vars[0], id = sk.id;
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(sc, sc); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  // behind the body: ninja headband tails, cat ears
+  if (id === 'ninja') {
+    ctx.fillStyle = '#e0413a'; ctx.beginPath(); ctx.moveTo(1, -9); ctx.lineTo(-13, -13 + Math.sin(t * 6) * 2); ctx.lineTo(-9, -8);
+    ctx.lineTo(-16, -5 + Math.sin(t * 6 + 1) * 2); ctx.lineTo(0, -5); ctx.closePath(); ctx.fill();
+  }
+  if (id === 'cat') {
+    for (const e of [[[0, -9], [1, -20], [8, -11]], [[5, -11], [12, -19], [14, -7]]]) {
+      ctx.fillStyle = v.b; ctx.beginPath(); ctx.moveTo(e[0][0], e[0][1]); ctx.lineTo(e[1][0], e[1][1]); ctx.lineTo(e[2][0], e[2][1]); ctx.closePath(); ctx.fill(); strokeShape(v.line, 1.8);
+      ctx.fillStyle = '#ffb3c1'; ctx.beginPath(); ctx.moveTo(e[0][0] + 2.5, e[0][1] - 1.5); ctx.lineTo(e[1][0] + 0.6, e[1][1] + 5); ctx.lineTo(e[2][0] - 2.2, e[2][1] - 1); ctx.closePath(); ctx.fill();
+    }
+  }
+  // tail: feathers, or a curled cat tail
+  if (id === 'cat') {
+    ctx.beginPath(); ctx.moveTo(-11, 3); ctx.quadraticCurveTo(-25, 4, -22, -10); strokeShape(v.line, 6.5);
+    ctx.beginPath(); ctx.moveTo(-11, 3); ctx.quadraticCurveTo(-25, 4, -22, -10); strokeShape(v.tail, 3.6);
+  } else if (id === 'dove') {          // a rounded fan with a dark band at the end, like a real pigeon's tail
+    ctx.fillStyle = v.tail; ctx.beginPath(); ctx.moveTo(-9, -3); ctx.quadraticCurveTo(-23, -9, -25, -1); ctx.quadraticCurveTo(-25, 7, -9, 5); ctx.closePath(); ctx.fill();
+    ctx.save(); ctx.clip(); ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(-27, -12, 7, 24); ctx.restore();
+    ctx.beginPath(); ctx.moveTo(-9, -3); ctx.quadraticCurveTo(-23, -9, -25, -1); ctx.quadraticCurveTo(-25, 7, -9, 5); strokeShape(v.line, 1.4);
+  } else {
+    ctx.fillStyle = v.tail; ctx.beginPath(); ctx.moveTo(-9, -2); ctx.lineTo(-20, -9); ctx.lineTo(-17, 1); ctx.lineTo(-21, 7); ctx.lineTo(-9, 5); ctx.closePath(); ctx.fill();
+    strokeShape(v.line, 1.4);
+  }
+  // body, belly, outline
+  const g = ctx.createRadialGradient(-3, -5, 2, 0, 0, 16); g.addColorStop(0, v.a); g.addColorStop(1, v.b);
+  ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(0, 0, 14, 12, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = v.belly; ctx.beginPath(); ctx.ellipse(1, 5, 9, 5.5, 0, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0, 0, 14, 12, 0, 0, TAU); strokeShape(v.line, 2);
+  // marks on the body
+  if (id === 'cat') {
+    ctx.strokeStyle = 'rgba(60,25,0,0.45)'; ctx.lineWidth = 1.8;
+    for (const s of [[-6, -11, -5, -6], [-1, -12, 0, -7], [4, -11.5, 4.5, -7]]) { ctx.beginPath(); ctx.moveTo(s[0], s[1]); ctx.lineTo(s[2], s[3]); ctx.stroke(); }
+  }
+  if (id === 'dove' && v.n1) {
+    const ng = ctx.createLinearGradient(2, -8, 9, 6); ng.addColorStop(0, v.n1); ng.addColorStop(1, v.n2);
+    ctx.globalAlpha = 0.85; ctx.fillStyle = ng; ctx.beginPath(); ctx.ellipse(4.5, 0, 4.6, 7, 0.25, 0, TAU); ctx.fill(); ctx.globalAlpha = 1;
+  }
+  if (id === 'hero') {
+    ctx.fillStyle = '#ff3d8b'; ctx.beginPath();
+    for (let i = 0; i < 10; i++) { const r = i % 2 ? 1.6 : 3.6, a = -Math.PI / 2 + i * Math.PI / 5; ctx[i ? 'lineTo' : 'moveTo'](1 + Math.cos(a) * r, 5.5 + Math.sin(a) * r); }
+    ctx.closePath(); ctx.fill();
+  }
+  if (id === 'astro') { ctx.fillStyle = '#ff6a3d'; roundRect(-3, 3, 8, 5, 1.5); ctx.fill(); ctx.fillStyle = '#3a8bff'; ctx.beginPath(); ctx.arc(0, 5.5, 1.1, 0, TAU); ctx.fill(); }
+  // wing
+  ctx.save(); ctx.translate(-4, 1); ctx.rotate(wingA !== undefined ? wingA : Math.sin(t * 8) * 0.7 - 0.2);
+  ctx.fillStyle = v.wing; ctx.beginPath(); ctx.moveTo(0, -3); ctx.quadraticCurveTo(-14, -6, -13, 6); ctx.quadraticCurveTo(-6, 9, 2, 4); ctx.closePath(); ctx.fill();
+  strokeShape(v.line, 1.8);
+  if (id === 'dove') { ctx.strokeStyle = 'rgba(0,0,0,0.28)'; ctx.lineWidth = 1.3; for (const k of [-10, -6.5]) { ctx.beginPath(); ctx.moveTo(k, -2); ctx.lineTo(k + 1.2, 4.5); ctx.stroke(); } }
+  else { ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.beginPath(); ctx.ellipse(-6, 0, 4, 2, -0.3, 0, TAU); ctx.fill(); }
+  ctx.restore();
+  // eye (the hero gets a mask, the pirate a patch)
+  if (id === 'hero') {
+    ctx.fillStyle = '#e0307a'; ctx.beginPath(); ctx.ellipse(6.5, -4, 9.5, 6.8, -0.12, 0, TAU); ctx.fill(); strokeShape(v.line, 1.5);
+  }
+  ctx.fillStyle = id === 'dove' ? v.eye : '#ffffff'; ctx.beginPath(); ctx.ellipse(6, -4, id === 'hero' ? 4.8 : 5.5, id === 'hero' ? 3.8 : 5.5, 0, 0, TAU); ctx.fill();
+  if (id !== 'hero') strokeShape(v.line, 1.5);
+  ctx.fillStyle = '#1b1b1b'; ctx.beginPath(); ctx.arc(8, -4, id === 'dove' ? 2.2 : 2.6, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(9, -5.2, 1, 0, TAU); ctx.fill();
+  if (id === 'pirate') {
+    ctx.strokeStyle = '#111'; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.moveTo(6, -4); ctx.lineTo(-3, -10); ctx.moveTo(6, -4); ctx.lineTo(13, -8); ctx.stroke();
+    ctx.fillStyle = '#16161c'; ctx.beginPath(); ctx.ellipse(6.5, -4, 5.2, 4.8, 0, 0, TAU); ctx.fill(); strokeShape('#000', 1);
+  }
+  // beak: smaller on the dove, a pink nose on the cat
+  const k = id === 'dove' ? 0.75 : id === 'cat' ? 0.55 : 1;
+  ctx.save(); ctx.translate(10, id === 'cat' ? 1 : 0); ctx.scale(k, k);
+  ctx.fillStyle = v.beak; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(11, 1.5); ctx.lineTo(0, 5); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.beginPath(); ctx.moveTo(0, 3); ctx.lineTo(9, 3.5); ctx.lineTo(0, 7); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(11, 1.5); ctx.lineTo(0, 7); ctx.closePath(); strokeShape(v.line, 1.5 / k);
+  ctx.restore();
+  if (id === 'dove') { ctx.fillStyle = '#f4f4f4'; ctx.beginPath(); ctx.arc(10.6, 0.9, 1.5, 0, TAU); ctx.fill(); }
+  if (id === 'cat') {
+    // whiskers sweep back over the cheek, like a cat seen from the side (dark, so they show on the light belly)
+    ctx.strokeStyle = v.line; ctx.lineWidth = 1.1;
+    for (const w of [[12, 4.5, 2, 3.6], [12, 6, 3, 9.5]]) { ctx.beginPath(); ctx.moveTo(w[0], w[1]); ctx.lineTo(w[2], w[3]); ctx.stroke(); }
+  }
+  if (id === 'classic' || id === 'cat') { ctx.fillStyle = 'rgba(255,90,90,0.35)'; ctx.beginPath(); ctx.ellipse(5, 3, 3.5, 2, 0, 0, TAU); ctx.fill(); }
+  // over the head: ninja band, pirate bandana, astronaut helmet
+  if (id === 'ninja') {
+    ctx.fillStyle = '#e0413a'; ctx.beginPath(); ctx.moveTo(-4, -10.5); ctx.lineTo(13, -8); ctx.lineTo(13, -5.2); ctx.lineTo(-4.5, -7.5); ctx.closePath(); ctx.fill(); strokeShape(v.line, 1.2);
+  }
+  if (id === 'pirate') {
+    ctx.fillStyle = '#d63a3a'; ctx.beginPath(); ctx.moveTo(-11, -5); ctx.quadraticCurveTo(-3, -19, 10, -9); ctx.lineTo(7, -7); ctx.quadraticCurveTo(0, -11, -9, -2); ctx.closePath(); ctx.fill(); strokeShape(v.line, 1.4);
+    ctx.fillStyle = '#d63a3a'; ctx.beginPath(); ctx.moveTo(-10, -4); ctx.lineTo(-18, -8); ctx.lineTo(-16, -1); ctx.closePath(); ctx.fill(); strokeShape(v.line, 1.2);
+    ctx.fillStyle = '#fff'; for (const d of [[-6, -9], [-1, -11], [4, -9.2]]) { ctx.beginPath(); ctx.arc(d[0], d[1], 1.1, 0, TAU); ctx.fill(); }
+  }
+  if (id === 'astro') {
+    ctx.fillStyle = 'rgba(150,215,255,0.24)'; ctx.beginPath(); ctx.arc(5, -5, 13.5, 0, TAU); ctx.fill(); strokeShape('#8f9db6', 2.2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(5, -5, 10, 3.5, 4.5); ctx.stroke();
+  }
+  ctx.restore();
+}
+function drawSkins() {
+  UI.hits = [{ x: 0, y: 0, w: W, h: H, fn: function () {} }];          // a tap outside the buttons does nothing
+  ctx.fillStyle = 'rgba(10,8,30,0.93)'; ctx.fillRect(0, 0, W, H);
+  chunkyText(tr('skins'), W / 2, 32, 30, '#ffd83d', '#6a3a00', 7);
+  const lang = SET.lang, sk = SKINS.find(s => s.id === UI.skinSel) || SKINS[0];
+  const vi = Math.min(UI.skinVar, sk.vars.length - 1), v = sk.vars[vi], eq = SET.skin.id === sk.id && SET.skin.v === vi, own = skinOwned(sk);
+  // big preview with the name, the unlock rule and the equip button
+  ctx.fillStyle = 'rgba(255,255,255,0.08)'; roundRect(24, 60, 312, 178, 16); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.save(); if (!own) ctx.globalAlpha = 0.4;
+  drawSkinBird(sk, vi, 100, 152 + Math.sin(G.time * 3) * 4, 3.6, G.time);
+  ctx.restore();
+  if (!own) lockIcon(100, 152, 1.7, '#ffd83d');
+  fitText(sk.name[lang], 258, 94, 148, 18, '#ffffff', '#2a1f3d', 5);
+  fitText(v.n[lang], 258, 118, 148, 12, 'rgba(255,255,255,0.75)', '#2a1f3d', 3);
+  fitText(skinReq(sk), 258, 144, 148, 13, own ? '#9be668' : '#ffd83d', own ? '#1e4a14' : '#4a2a00', 4);
+  uiButton(194, 168, 128, 40, eq ? tr('equipped') : tr('equip'), () => { SET.skin = { id: sk.id, v: vi }; saveSettings(); }, { active: eq, disabled: !own, size: 15 });
+  // colourways of the selected skin
+  if (sk.vars.length > 1) {
+    const n = sk.vars.length, x0 = W / 2 - (n * 34) / 2 + 17;
+    sk.vars.forEach((cv, i) => {
+      const cx = x0 + i * 34;
+      if (i === vi) { ctx.strokeStyle = '#ffd83d'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(cx, 258, 14, 0, TAU); ctx.stroke(); }
+      ctx.fillStyle = cv.a; ctx.beginPath(); ctx.arc(cx, 258, 10, 0, TAU); ctx.fill(); strokeShape(cv.line, 2);
+      UI.hits.push({ x: cx - 17, y: 241, w: 34, h: 34, fn: () => { UI.skinVar = i; } });
+    });
+  }
+  // grid of all skins: locked ones are dimmed with a lock; the last slot is an empty "more later"
+  for (let i = 0; i < 8; i++) {
+    const x = 24 + (i % 4) * 80, y = 288 + Math.floor(i / 4) * 92, s = SKINS[i];
+    if (!s) {
+      ctx.save(); ctx.setLineDash([5, 5]); ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 2; roundRect(x, y, 72, 84, 12); ctx.stroke(); ctx.restore();
+      chunkyText('?', x + 36, y + 36, 26, 'rgba(255,255,255,0.35)', '#2a1f3d', 4);
+      fitText(tr('soon'), x + 36, y + 70, 64, 10, 'rgba(255,255,255,0.5)', '#2a1f3d', 3);
+      continue;
+    }
+    const sel = s.id === sk.id;
+    ctx.fillStyle = sel ? 'rgba(255,216,61,0.16)' : 'rgba(255,255,255,0.08)'; roundRect(x, y, 72, 84, 12); ctx.fill();
+    ctx.strokeStyle = sel ? '#ffd83d' : 'rgba(255,255,255,0.2)'; ctx.lineWidth = sel ? 3 : 1.5; ctx.stroke();
+    ctx.save(); if (!skinOwned(s)) ctx.globalAlpha = 0.4;
+    drawSkinBird(s, 0, x + 36, y + 34, 1.45, G.time * 0.7 + i);
+    ctx.restore();
+    if (!skinOwned(s)) lockIcon(x + 59, y + 14, 0.55, '#ffd83d');
+    fitText(s.name[lang], x + 36, y + 68, 64, 10, '#ffffff', '#2a1f3d', 3);
+    UI.hits.push({ x, y, w: 72, h: 84, fn: () => { UI.skinSel = s.id; UI.skinVar = SET.skin.id === s.id ? SET.skin.v : 0; } });
+  }
+  fitText(tr('skinProto'), W / 2, 492, 312, 11, '#ffd83d', '#4a2a00', 3);
+  uiButton(W / 2 - 95, 540, 190, 46, tr('back'), () => { UI.skins = false; }, { active: true, size: 24 });
+}
+
+// ---- fake world records (debug only): a deterministic test list, so the future online screen can be judged ----
+const FAKE_NAMES = ['skyrunner', 'pixel_owl', 'nightwing', 'crumb', 'tailwind', 'mango_pie', 'ficus', 'dusk', 'zephyr', 'kiwi', 'noodle', 'orbit'];
+const FAKE_BASE = { easy: 140, normal: 96, hard: 62, hardcore: 41, custom: 52 };
+const AVATAR_COL = ['#6ec1ff', '#7be06a', '#ffb02e', '#ff5a4a', '#c58bff', '#4fd1c5'];
+function fakeWorldList(mode) {
+  let seed = 7 + MODES.indexOf(mode) * 131;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const names = FAKE_NAMES.slice(), base = FAKE_BASE[mode], out = [];
+  for (let i = 0; i < 12; i++) {
+    const nm = names.splice(Math.floor(rnd() * names.length), 1)[0];
+    out.push({ name: nm, s: Math.max(3, Math.round(base * (1 - i * 0.05) - rnd() * base * 0.02)) });
+  }
+  return out;
+}
+function drawFakeWorld() {
+  const cycle = d => () => { UI.recMode = MODES[(MODES.indexOf(UI.recMode) + d + MODES.length) % MODES.length]; };
+  const m = UI.recMode, col = MODE_COL[m];
+  ctx.fillStyle = 'rgba(255,255,255,0.08)'; roundRect(36, 98, 288, 40, 12); ctx.fill();
+  ctx.strokeStyle = col; ctx.lineWidth = 2.5; ctx.stroke();
+  drawArrow(64, 118, -1, col); drawArrow(296, 118, 1, col);
+  UI.hits.push({ x: 36, y: 98, w: 70, h: 40, fn: cycle(-1) }, { x: 254, y: 98, w: 70, h: 40, fn: cycle(1) });
+  chunkyText(tr(m), W / 2, 119, 22, col, '#2a1f3d', 6);
+  // what the screen would show in each situation: 0 list, 1 connecting, 2 no network (saved list), 3 server not answering
+  if (DBG.worldState === 1 && UI.worldRetryAt && performance.now() > UI.worldRetryAt) { DBG.worldState = 0; UI.worldRetryAt = 0; }
+  const ws = DBG.worldState;
+  if (ws) drawWorldBanner(ws); else chunkyText(tr('testData'), W / 2, 147, 10, '#ffd83d', '#4a2a00', 3);
+  // the player's own best is slotted in by rank; if it is outside the top 10 it is pinned to the last row
+  const mine = (tops[m] && tops[m][0]) ? tops[m][0].s : 0;
+  let rows = fakeWorldList(m).slice(0, 10), pin = null;
+  if (mine > 0) {
+    const idx = rows.findIndex(r => mine >= r.s);
+    if (idx >= 0) { rows.splice(idx, 0, { name: tr('youName'), s: mine, me: true }); rows = rows.slice(0, 10); }
+    else { pin = { name: tr('youName'), s: mine, me: true, rank: 11 + Math.round((rows[9].s - mine) * 1.7) }; rows = rows.slice(0, 9); }
+  }
+  const max = Math.max(1, rows[0].s), medals = ['gold', 'silver', 'bronze'];
+  // with a status banner on top the rows move down and get a little smaller; offline and error show the saved list dimmed
+  const top = ws ? 182 : 156, stp = ws ? 35 : 37, rh = ws ? 31 : 33;
+  if (ws === 1) { for (let i = 0; i < 10; i++) drawSkelRow(top + i * stp, rh, i); return; }
+  ctx.save(); if (ws) ctx.globalAlpha = 0.5;
+  for (let i = 0; i < 10; i++) {
+    const r = rows[i] || (i === 9 ? pin : null);
+    if (!r) continue;
+    const y = top + i * stp, rank = r.rank || i + 1, by = y + rh / 2;
+    ctx.fillStyle = r.me ? rgb(hexToRgb(col), 0.3) : 'rgba(255,255,255,0.1)'; roundRect(24, y, 312, rh, 9); ctx.fill();
+    if (!r.me) { ctx.fillStyle = rgb(hexToRgb(col), 0.18); roundRect(24, y, Math.max(60, 312 * r.s / max), rh, 9); ctx.fill(); }
+    else { ctx.strokeStyle = col; ctx.lineWidth = 2; roundRect(24, y, 312, rh, 9); ctx.stroke(); }
+    if (rank <= 3) {
+      const md = MEDALS[medals[rank - 1]], g = ctx.createRadialGradient(44, by - 3, 1, 46, by, 12);
+      g.addColorStop(0, md.a); g.addColorStop(1, md.b);
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(46, by, 12, 0, TAU); ctx.fill(); strokeShape(md.ring, 2);
+      chunkyText(String(rank), 46, by + 1, 13, '#ffffff', md.ring, 3);
+    } else chunkyText(String(rank), 46, by + 1, rank > 99 ? 11 : 14, '#ffffff', '#2a1f3d', 3);
+    ctx.fillStyle = r.me ? col : AVATAR_COL[(r.name.charCodeAt(0) + r.name.length) % AVATAR_COL.length];
+    ctx.beginPath(); ctx.arc(78, by, 11, 0, TAU); ctx.fill(); strokeShape('#2a1f3d', 2);
+    chunkyText(r.name[0].toUpperCase(), 78, by + 1, 12, '#ffffff', '#2a1f3d', 3);
+    fitText(r.name, 98, by + 1, 140, 14, r.me ? '#ffd83d' : '#ffffff', '#2a1f3d', 4, 'left');
+    chunkyText(String(r.s), 324, by + 1, 20, '#ffffff', '#2a1f3d', 5, 'right');
+  }
+  ctx.restore();
+}
+// status strip above the list: spinner while connecting, wifi with a slash offline, "!" when the server does not answer (with a retry)
+function drawWorldBanner(ws) {
+  const c = ['', '#6ec1ff', '#ffb02e', '#ff5a4a'][ws];
+  ctx.fillStyle = rgb(hexToRgb(c), 0.2); roundRect(24, 146, 312, 30, 9); ctx.fill();
+  ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.stroke();
+  ctx.save(); ctx.strokeStyle = c; ctx.fillStyle = c; ctx.lineWidth = 2.6; ctx.lineCap = 'round';
+  if (ws === 1) { const a = G.time * 5; ctx.beginPath(); ctx.arc(44, 161, 7, a, a + 4.2); ctx.stroke(); }
+  else if (ws === 2) {
+    for (const r of [5, 9, 13]) { ctx.beginPath(); ctx.arc(44, 168, r, -2.35, -0.79); ctx.stroke(); }
+    ctx.beginPath(); ctx.arc(44, 168, 1.8, 0, TAU); ctx.fill();
+    ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(35, 153); ctx.lineTo(53, 171); ctx.stroke();
+  } else {
+    ctx.beginPath(); ctx.arc(44, 161, 9, 0, TAU); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(44, 156); ctx.lineTo(44, 162); ctx.stroke();
+    ctx.beginPath(); ctx.arc(44, 166, 1.3, 0, TAU); ctx.fill();
+  }
+  ctx.restore();
+  const dots = '.'.repeat(1 + (Math.floor(G.time * 3) % 3));
+  const msg = ws === 1 ? tr('connecting') + dots : ws === 2 ? tr('offlineMsg') : tr('serverMsg');
+  fitText(msg, 62, 162, ws === 3 ? 188 : 266, 12, '#ffffff', '#2a1f3d', 3, 'left');
+  if (ws === 3) uiButton(262, 149, 70, 24, tr('retry'), () => { DBG.worldState = 1; UI.worldRetryAt = performance.now() + 1600; }, { size: 12 });
+}
+// one grey placeholder row with a shine sweeping over it (the "loading" look)
+function drawSkelRow(y, h, i) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,255,255,0.07)'; roundRect(24, y, 312, h, 10); ctx.fill();
+  ctx.clip();
+  ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.beginPath(); ctx.arc(48, y + h / 2, 12, 0, TAU); ctx.fill();
+  ctx.fillRect(72, y + h / 2 - 9, 90 + (i * 37) % 60, 8); ctx.fillRect(72, y + h / 2 + 4, 50, 6);
+  ctx.fillRect(290, y + h / 2 - 6, 30, 12);
+  const sx = ((G.time * 0.5 + i * 0.12) % 1.6) * 460 - 140;
+  const g = ctx.createLinearGradient(sx, 0, sx + 90, 0);
+  g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, 'rgba(255,255,255,0.12)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g; ctx.fillRect(sx, y, 90, h);
+  ctx.restore();
+}
+
+function drawGearButton() {
+  const b = G.pauseBtn;
+  ctx.fillStyle = 'rgba(0,0,0,0.38)'; roundRect(b.x, b.y, b.w, b.h, 9); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.save(); ctx.translate(b.x + b.w / 2, b.y + b.h / 2); ctx.fillStyle = '#fff';
+  for (let i = 0; i < 8; i++) { ctx.save(); ctx.rotate(i * Math.PI / 4); ctx.fillRect(-2, -12, 4, 6); ctx.restore(); }
+  ctx.beginPath(); ctx.arc(0, 0, 8.5, 0, TAU); ctx.arc(0, 0, 3.5, 0, TAU, true); ctx.fill('evenodd');
+  ctx.restore();
+}
+
+function drawHitboxes() {
+  ctx.save(); ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#ff3b3b'; ctx.beginPath(); ctx.arc(bird.x, bird.y, BIRD_R - 2, 0, TAU); ctx.stroke();
+  ctx.strokeStyle = '#3bff6a';
+  for (const p of G.pipes) {
+    const top = p.gapY - p.gapH / 2, bot = p.gapY + p.gapH / 2;
+    ctx.strokeRect(p.x, -2, PIPE_W, top + 2);
+    ctx.strokeRect(p.x, bot, PIPE_W, GROUND_Y - bot);
+  }
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Frame composition
+// ---------------------------------------------------------------------------
+function render() {
+  ctx.save();
+  if (G.shake > 0) ctx.translate(G.shakeX, G.shakeY);
+  drawSky(G.dist, G.time);
+  drawClouds(G.dist, G.time);
+  drawMountains(G.dist);
+  drawTrees(G.dist);
+  drawPipes();
+  drawGround(G.dist);
+  drawFireflies(G.time);
+  // night vignette for depth
+  if (dayT > 0.5) {
+    const v = ctx.createRadialGradient(W / 2, H * 0.45, 120, W / 2, H * 0.45, 460);
+    v.addColorStop(0, 'rgba(0,0,20,0)'); v.addColorStop(1, `rgba(0,0,20,${(dayT - 0.5) * 0.7})`);
+    ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  }
+  drawParticles();
+  drawBird();
+  if (dbg('hitbox')) drawHitboxes();
+  ctx.restore();
+  if (G.flash > 0) { ctx.fillStyle = `rgba(255,255,255,${G.flash})`; ctx.fillRect(0, 0, W, H); }
+  drawHUD();
+  if (G.state === 'over') drawGameOver();
+  if (dbg('fps')) chunkyText(Math.round(DBG.fpsVal) + ' FPS', 8, 14, 12, '#ffffff', '#2a1f3d', 3, 'left');
+}
+
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+function inRect(px, py, r) { return r && px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h; }
+function action() {
+  Sound.unlock();
+  const s = G.state;
+  if (G.paused) { if (UI.screen !== 'panel' && s !== 'menu') resumeGame(); return; }
+  if (s === 'menu') startRun();
+  else if (s === 'ready') beginPlay();
+  else if (s === 'playing') flap();
+  else if (s === 'over') { if (G.retryBtn && G.retryBtn.ready) startRun(); }
+}
+function togglePause() {
+  if (G.state === 'menu') {                                              // Esc steps back out of the menu screens
+    if (UI.skins) UI.skins = false; else if (UI.records) UI.records = false; else if (G.paused) backTap();
+    return;
+  }
+  if (G.state !== 'playing' && G.state !== 'ready') return;
+  G.paused = !G.paused;
+  UI.screen = 'pause';
+  Sound.unlock();
+}
+function pointer(e) {
+  e.preventDefault();
+  const r = canvas.getBoundingClientRect();
+  const px = (e.clientX - r.left) / r.width * W, py = (e.clientY - r.top) / r.height * H;
+  const s = G.state, h = hitAt(px, py);
+  if (G.paused) {
+    if (h) { pressHit(h); return; }
+    if (UI.screen === 'panel' || s === 'menu') {                  // settings panel: only its own buttons react
+      Sound.unlock();
+      if (s !== 'menu' && inRect(px, py, G.pauseBtn)) resumeGame();
+      return;
+    }
+    Sound.unlock(); resumeGame(); return;                          // plain pause screen: any other tap resumes
+  }
+  if (s === 'menu') { if (h) { pressHit(h); return; } }            // main menu: buttons first, anywhere else starts a run
+  else if (s === 'over') { if (h) pressHit(h); return; }          // game over: only the two buttons react
+  else if ((s === 'playing' || s === 'ready') && inRect(px, py, G.pauseBtn)) { togglePause(); return; }
+  action();
+}
+canvas.addEventListener('pointerdown', pointer);
+window.addEventListener('pointerup', () => releasePress(false));
+window.addEventListener('pointercancel', () => releasePress(true));
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+// iOS Safari extras on top of the CSS: no pinch zoom, no double-tap zoom or text selection, no rubber-band scrolling
+for (const ev of ['gesturestart', 'gesturechange', 'gestureend', 'dblclick', 'selectstart']) document.addEventListener(ev, e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+window.addEventListener('keydown', e => {
+  if (e.repeat) return;
+  if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'Enter') { e.preventDefault(); action(); }
+  else if (e.code === 'KeyP' || e.code === 'Escape') { e.preventDefault(); togglePause(); }
+});
+
+// ---------------------------------------------------------------------------
+// Main loop: fixed 60 Hz simulation, capped frame delta, pause on tab hide
+// ---------------------------------------------------------------------------
+let last = performance.now(), acc = 0;
+function frame(now) {
+  let dt = (now - last) / 1000; last = now;
+  if (dt > 0) DBG.fpsVal += (1 / dt - DBG.fpsVal) * 0.08;
+  if (dt > MAX_FRAME) dt = MAX_FRAME;
+  if (!G.paused) {
+    acc += dt * (DBG.on ? DBG.timeScale : 1);
+    while (acc >= STEP) { step(); acc -= STEP; }
+  }
+  render();
+  requestAnimationFrame(frame);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (G.state === 'playing') G.paused = true; Sound.music.stop(); }
+  else { last = performance.now(); acc = 0; Sound.music.sync(); }
+});
+window.addEventListener('blur', () => { if (G.state === 'playing') G.paused = true; });
+requestAnimationFrame(frame);
+window.__flappy = { G, bird, SET, DBG, UI, bests, tops, get best() { return best; } };   // tiny read-only handle for automated testing
+})();
+</script>
+</html>
