@@ -44,7 +44,10 @@ const ctx = canvas.getContext('2d');
 let DPR = 1;
 
 function resize() {
-  const vw = window.innerWidth, vh = window.innerHeight;
+  // Measure the box the page really gets (body is 100% x 100%). On an iPhone, window.innerHeight is wrong after the browser's
+  // page zoom (50% gave a game only two thirds of the free height), the body box is not.
+  const bb = document.body.getBoundingClientRect();
+  const vw = bb.width || window.innerWidth, vh = bb.height || window.innerHeight;
   let cw, ch;
   if (vw / vh < W / H) { cw = vw; ch = vw * H / W; } else { ch = vh; cw = vh * W / H; }
   cw = Math.floor(cw); ch = Math.floor(ch);
@@ -54,6 +57,9 @@ function resize() {
   ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
 }
 window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', () => setTimeout(resize, 250));   // iOS reports the new size late
+if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
+if (window.ResizeObserver) new ResizeObserver(resize).observe(document.body);  // page zoom and toolbars change the body box without a window resize
 resize();
 
 // ---------------------------------------------------------------------------
@@ -576,7 +582,8 @@ blendPalette(0);
 // ---------------------------------------------------------------------------
 // Version, settings, language, difficulty, debug flags
 // ---------------------------------------------------------------------------
-const VERSION = '1.6.0';             // bump on every change to the game
+const VERSION = '1.6.1';             // bump on every change to the game
+const BOT_MAX = 3;                   // highest autopilot version the menus offer; 4 is V3.1 HUMAN, hidden for now (its code and records are kept)
 const SETTINGS_KEY = 'flappy-skies.settings';
 
 // Title "FLAPPY SKIES" is never translated, everything else goes through tr().
@@ -724,7 +731,7 @@ try {
     if (REC_VIEWS.indexOf(raw.recView) >= 0) SET.recView = raw.recView;
     if (raw.skin && typeof raw.skin.id === 'string' && raw.skin.id.length < 20 && (raw.skin.v | 0) === raw.skin.v && raw.skin.v >= 0 && raw.skin.v < 8) SET.skin = { id: raw.skin.id, v: raw.skin.v };
     if (raw.bot) {
-      if (raw.bot.ver === 1 || raw.bot.ver === 2 || raw.bot.ver === 3 || raw.bot.ver === 4) SET.bot.ver = raw.bot.ver;
+      if (raw.bot.ver === 1 || raw.bot.ver === 2 || raw.bot.ver === 3 || raw.bot.ver === 4) SET.bot.ver = Math.min(raw.bot.ver, BOT_MAX);   // a saved V3.1 falls back to V3 while it is hidden
       ['restart', 'save', 'show'].forEach(k => { if (typeof raw.bot[k] === 'boolean') SET.bot[k] = raw.bot[k]; });
     }
     if (raw.diff === 'custom' || Object.prototype.hasOwnProperty.call(PRESETS, raw.diff)) SET.diff = raw.diff;
@@ -2065,7 +2072,7 @@ function drawDbgBot(y0, on) {
   const save = () => saveSettings();
   uiSwitchRow(y0, 'bot', '#9be668', tr('bot'), on && DBG.bot, () => { DBG.bot = !DBG.bot; }, { disabled: dim });
   uiChoiceRow(y0 + 60, 'sliders', '#ffb347', tr('botVer'), tr('bot' + v),
-    [1, 2, 3, 4].map(n => ({ label: botLabel(n), active: v === n, fn: () => { b.ver = n; save(); } })), dim);
+    Array.from({ length: BOT_MAX }, (_, i) => i + 1).map(n => ({ label: botLabel(n), active: v === n, fn: () => { b.ver = n; save(); } })), dim);
   uiSwitchRow(y0 + 120, 'repeat', '#c58bff', tr('botRestart'), b.restart, () => { b.restart = !b.restart; save(); }, { disabled: dim });
   uiSwitchRow(y0 + 180, 'disk', '#8fd3ff', tr('botSave'), b.save, () => { b.save = !b.save; save(); }, { sub: tr('botSaveSub'), disabled: dim });
   uiSwitchRow(y0 + 240, 'eye', '#ff9ad5', tr('botShow'), b.show, () => { b.show = !b.show; save(); }, { sub: tr('botShowSub'), disabled: dim });
@@ -2122,7 +2129,7 @@ function drawDebugClassic() {
     ti > 0, ti < TIME_SCALES.length - 1, DBG.timeScale !== 1);
   step(5, tr('sky'), tr(SKY_KEYS[si]), () => { DBG.sky--; }, () => { DBG.sky++; }, si > 0, si < SKY_KEYS.length - 1, DBG.sky >= 0);
   sw(6, tr('bot'), DBG.bot, () => { DBG.bot = !DBG.bot; }, on);
-  step(7, tr('bot') + ' ' + tr('botVer'), botLabel(b.ver), () => { b.ver--; saveSettings(); }, () => { b.ver++; saveSettings(); }, b.ver > 1, b.ver < 4, true);
+  step(7, tr('bot') + ' ' + tr('botVer'), botLabel(b.ver), () => { b.ver--; saveSettings(); }, () => { b.ver++; saveSettings(); }, b.ver > 1, b.ver < BOT_MAX, true);
   sw(8, tr('botRestart'), b.restart, () => { b.restart = !b.restart; saveSettings(); }, on);
   sw(9, tr('botSave'), b.save, () => { b.save = !b.save; saveSettings(); }, on);
   sw(10, tr('botShow'), b.show, () => { b.show = !b.show; saveSettings(); }, on);
@@ -2436,7 +2443,7 @@ function drawSkinBird(sk, vi, cx, cy, sc, t, wingA) {
   if (id === 'cat') {
     // whiskers sweep back over the cheek, like a cat seen from the side (dark, so they show on the light belly)
     ctx.strokeStyle = v.line; ctx.lineWidth = 1.1;
-    for (const w of [[12, 4.5, 2, 3.6], [12, 6, 3, 9.5]]) { ctx.beginPath(); ctx.moveTo(w[0], w[1]); ctx.lineTo(w[2], w[3]); ctx.stroke(); }
+    for (const w of [[10, 3.1, 0.5, 2.3], [10, 4.5, 1.5, 8.2]]) { ctx.beginPath(); ctx.moveTo(w[0], w[1]); ctx.lineTo(w[2], w[3]); ctx.stroke(); }
   }
   if (id === 'classic' || id === 'cat') { ctx.fillStyle = 'rgba(255,90,90,0.35)'; ctx.beginPath(); ctx.ellipse(5, 3, 3.5, 2, 0, 0, TAU); ctx.fill(); }
   // over the head: ninja band, pirate bandana, astronaut helmet
