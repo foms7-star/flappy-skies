@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><meta name="theme-color" content="#0d0a2b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><title>Flappy Skies</title>
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><meta name="theme-color" content="#0d0a2b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Flappy Skies"><link rel="apple-touch-icon" href="apple-touch-icon.png"><link rel="icon" type="image/png" href="icon-192.png"><link rel="manifest" href="manifest.webmanifest"><title>Flappy Skies</title>
 <meta name="claude:search" content="Flappy Skies: игра в духе Flappy Bird для телефона и компьютера. Птица летит между труб, тап или пробел машет крыльями. Небо меняется от утра к ночи, есть медали, лучший счёт и звуки, которые синтезируются прямо в браузере.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Luckiest+Guy&family=Rubik:wght@900&display=swap">
 <style>
@@ -25,6 +25,8 @@ body {
   background: #7ec8f0;
 }
 body.tall #stage { border-radius: 0; box-shadow: none; }
+/* Home screen app on iOS: pinned to the screen itself, so the page box (which can be shorter there) does not cut it off. */
+body.standalone #stage { position: fixed; }
 canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
 /* Invisible box padded with the iOS safe-area insets (notch, home bar, rounded corners); the script reads its padding. */
 #safe {
@@ -46,11 +48,12 @@ canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
 const W = 360, H = 640;                  // logical portrait size (9:16)
 const stage = document.getElementById('stage');
 const canvas = document.getElementById('c');
-const ctx = canvas.getContext('2d');
+let ctx = canvas.getContext('2d');          // let: the share card is drawn with the same helpers on a second canvas (see renderShareCard)
 let DPR = 1;
 const safeEl = document.getElementById('safe');   // hidden box padded with the iOS safe-area insets, read to learn where the notch and the home bar are
 const VIEW = { x: 0, y: 0, s: 1 };                  // where the 360x640 frame sits inside the canvas (CSS px) and how many CSS px one logical unit is
 const EXT = { t: 0, b: 0 };                         // extra logical height above and below the frame that the scenery fills on tall screens
+const LAYOUT = { body: '', inner: '', screen: '', used: '', app: false };   // what resize() measured, shown on the debug data page
 
 function safeInsets() {
   if (!safeEl) return { t: 0, r: 0, b: 0, l: 0 };   // a page without the helper box just has no insets
@@ -62,7 +65,17 @@ function resize() {
   // Measure the box the page really gets (body is 100% x 100%). On an iPhone, window.innerHeight is wrong after the browser's
   // page scale change (50% gave a game only two thirds of the free height), the body box is not.
   const bb = document.body.getBoundingClientRect();
-  const vw = Math.floor(bb.width || window.innerWidth), vh = Math.floor(bb.height || window.innerHeight);
+  let vw = Math.floor(bb.width || window.innerWidth), vh = Math.floor(bb.height || window.innerHeight);
+  // Home screen app on iOS: the body box came out 45 px short of the screen (a dark strip under the ground), because the page box
+  // is not the whole screen there. A home screen app always fills the screen, so the screen size is the floor (iOS only: navigator.standalone).
+  const standalone = navigator.standalone === true;
+  document.body.classList.toggle('standalone', standalone);
+  if (standalone) {
+    const long = Math.max(screen.width, screen.height), short = Math.min(screen.width, screen.height), land = vw > vh;
+    vw = Math.max(vw, land ? long : short); vh = Math.max(vh, land ? short : long);
+  }
+  LAYOUT.body = Math.floor(bb.width) + 'x' + Math.floor(bb.height); LAYOUT.inner = window.innerWidth + 'x' + window.innerHeight;
+  LAYOUT.screen = screen.width + 'x' + screen.height; LAYOUT.used = vw + 'x' + vh; LAYOUT.app = standalone;
   const sa = safeInsets();
   const aw = Math.max(vw - sa.l - sa.r, 1), ah = Math.max(vh - sa.t - sa.b, 1);   // the free box: inside the notch, the home bar and the rounded corners
   const tall = aw / ah < W / H;
@@ -149,6 +162,35 @@ function chunkyText(txt, x, y, size, fill, stroke, lw, align) {
   ctx.fillStyle = fill;
   ctx.fillText(txt, x, y);
 }
+
+// ---------------------------------------------------------------------------
+// Haptics (debug experiment). iPhone Safari has no vibrate(), but flipping an <input type="checkbox" switch> gives a native tick
+// (Safari 17.4 and later). That tick has ONE fixed strength, so "strength" here means how many ticks in a row, `gap` ms apart.
+// Where navigator.vibrate exists (Android) the strength is the length of the buzz instead. Only active while debug mode is on.
+// ---------------------------------------------------------------------------
+const Haptic = (() => {
+  let timers = [];
+  function tick() {
+    try {
+      const l = document.createElement('label'); l.setAttribute('aria-hidden', 'true'); l.style.display = 'none';
+      const i = document.createElement('input'); i.type = 'checkbox'; i.setAttribute('switch', ''); l.appendChild(i);
+      document.head.appendChild(l); l.click(); document.head.removeChild(l);
+    } catch (e) { /* no haptics here, nothing to do */ }
+  }
+  function fire(power, gap) {
+    timers.forEach(clearTimeout); timers = [];
+    if (typeof navigator.vibrate === 'function') { navigator.vibrate(power * 12); return; }
+    tick();
+    for (let n = 1; n < power; n++) timers.push(setTimeout(tick, n * gap));
+  }
+  // kind: 'flap' | 'score' | 'die'. Needs debug mode, the haptics switch and that kind switched on; the autopilot never buzzes.
+  function event(kind) {
+    const h = SET.haptic;
+    if (!DBG.on || !h.on || !h[kind] || DBG.bot) return;
+    fire(h.power, h.gap);
+  }
+  return { fire, event };
+})();
 
 // ---------------------------------------------------------------------------
 // Audio: everything synthesized with Web Audio
@@ -487,14 +529,53 @@ const Sound = (() => {
           note('sine', sc[(k * 3 + bar * 2) % 7] + 12, t, 1.5, 0.09, { echo: true });
         }
         if (k === 4) noise(t, 0.35, 0.016, 7000, 0, bus);
+      } },
+      // G major pentatonic, folky plucks over a walking bass, a soft shaker, a small bell tune on top
+      forest: { steps: 8, sd: 60 / 104 / 2, play(bar, k, t) {
+        const c = [[55, 59, 62], [52, 55, 59], [48, 52, 55], [50, 54, 57]][bar % 4];
+        const root = [43, 40, 36, 38][bar % 4];
+        note('triangle', c[[0, 2, 1, 2, 0, 2, 1, 2][k]] + 12, t, 0.3, 0.12, { echo: true });
+        if (k === 0 || k === 4) note('sine', root, t, 0.55, 0.26);
+        if (k === 6) note('sine', root + 7, t, 0.3, 0.14);
+        const pent = [79, 81, 83, 86, 88];
+        if (k === 0 || k === 3 || (k === 6 && bar % 2)) note('sine', pent[(bar * 3 + k) % 5], t, 0.55, 0.09, { echo: true });
+        if (k % 2) noise(t, 0.05, 0.035, 5000, 0, bus);
+      } },
+      // A minor 9 pads, a hiss of rain, and single drops that fall in a pattern that never quite repeats
+      rain: { steps: 8, sd: 60 / 66 / 2, play(bar, k, t) {
+        const c = [[45, 52, 55, 59], [41, 48, 52, 57], [48, 52, 55, 59], [43, 50, 55, 59]][bar % 4];
+        if (k === 0) { c.forEach(n => note('sine', n, t, 3.6, 0.07, { attack: 0.6 })); note('sine', c[0] - 12, t, 3.4, 0.26, { attack: 0.1 }); }
+        if (k === 0 || k === 4) noise(t, 1.8, 0.012, 4000, 0, bus);
+        const drop = [69, 72, 74, 76, 79];
+        if ((bar * 5 + k * 3) % 4 === 0) note('sine', drop[(bar * 3 + k * 2) % 5] + 12, t, 0.9, 0.08, { echo: true });
+      } },
+      // E minor funk: a bouncing square bass, offbeat chord stabs, tight drums
+      funk: { steps: 8, sd: 60 / 112 / 2, play(bar, k, t) {
+        const low = bar % 2 === 0;
+        const bass = (low ? [40, 0, 52, 0, 40, 43, 0, 45] : [38, 0, 50, 0, 38, 41, 0, 43])[k];
+        if (bass) note('square', bass, t, 0.16, 0.08);
+        if (k === 2 || k === 5) (low ? [64, 67, 71] : [62, 66, 69]).forEach(n => note('square', n + 12, t, 0.11, 0.028));
+        if (k === 0 || k === 4 || (k === 6 && bar % 2)) kick(t);
+        if (k === 2 || k === 6) snare(t);
+        hat(t, k % 2 ? 0.06 : 0.035);
+      } },
+      // C - G - Am - F in three: a bass on the one, two soft chords, a music box tune
+      waltz: { steps: 6, sd: 60 / 150 / 2, play(bar, k, t) {
+        const c = [[60, 64, 67], [55, 59, 62], [57, 60, 64], [53, 57, 60]][bar % 4];
+        const root = [48, 43, 45, 41][bar % 4];
+        if (k === 0) note('triangle', root, t, 0.45, 0.24);
+        if (k === 2 || k === 4) c.forEach(n => note('triangle', n, t, 0.28, 0.05));
+        const tune = [[79, 0, 76, 0, 72, 0], [74, 0, 71, 0, 67, 0], [76, 0, 72, 0, 69, 0], [77, 0, 74, 0, 72, 0]][bar % 4][k];
+        if (tune) note('sine', tune, t, 0.8, 0.1, { echo: true });
       } }
     };
-    // with auto-switch on, a track plays for about a minute, then the next one takes over on a bar line
-    const AUTO_SECONDS = 60, FADE_OUT = 3, FADE_IN = 3, VOL = 0.35;
+    // with auto-switch on, a track plays for SET.musicEvery seconds, then the next one takes over on a bar line
+    const FADE_OUT = 3, FADE_IN = 3, VOL = 0.35;
+    const autoSeconds = () => Math.max(SET.musicEvery, FADE_OUT + 2);
     let fading = false;
-    // the next track: a random other one when "random" is chosen, otherwise the following one in the list
+    // the next track: a random other one when the order is "random", otherwise the following one in the list
     function nextTrack() {
-      if (SET.musicRandom) {
+      if (SET.musicOrder === 'rand') {
         const others = TRACK_NAMES.filter(n => n !== SET.track);
         return others[Math.floor(Math.random() * others.length)];
       }
@@ -509,8 +590,8 @@ const Sound = (() => {
     function pump() {
       let T = TRACKS[SET.track] || TRACKS.dawn;
       while (nextT < ac.currentTime + 0.3) {
-        const due = SET.musicAuto && stepN * T.sd >= AUTO_SECONDS;
-        if (SET.musicAuto && !fading && stepN * T.sd >= AUTO_SECONDS - FADE_OUT) {
+        const due = SET.musicAuto && stepN * T.sd >= autoSeconds();
+        if (SET.musicAuto && !fading && stepN * T.sd >= autoSeconds() - FADE_OUT) {
           fading = true;
           bus.gain.cancelScheduledValues(nextT); bus.gain.setValueAtTime(VOL, nextT);
           bus.gain.linearRampToValueAtTime(0.0001, nextT + FADE_OUT);
@@ -535,7 +616,6 @@ const Sound = (() => {
       if (!SET.musicOn) { if (timer) stop(); return; }
       if (timer && playing === SET.track) return;
       if (timer) stop();
-      if (SET.musicRandom && !timer) SET.track = nextTrack();       // random: every fresh start takes a different track
       setup(); stepN = 0; nextT = ac.currentTime + 0.1; playing = SET.track; fading = false;
       bus.gain.cancelScheduledValues(ac.currentTime);
       bus.gain.setValueAtTime(0.0001, ac.currentTime);
@@ -547,9 +627,9 @@ const Sound = (() => {
 
   return {
     unlock() { ensure(); Music.sync(); },
-    flap() { play('flap'); },
-    score() { play('score'); },
-    hit() { play('hit'); },
+    flap() { play('flap'); Haptic.event('flap'); },
+    score() { play('score'); Haptic.event('score'); },
+    hit() { play('hit'); Haptic.event('die'); },
     swoosh() { play('swoosh'); },
     thud() { play('thud'); },
     medal() { play('medal'); },
@@ -618,7 +698,7 @@ blendPalette(0);
 // ---------------------------------------------------------------------------
 // Version, settings, language, difficulty, debug flags
 // ---------------------------------------------------------------------------
-const VERSION = '1.7.0';             // bump on every change to the game
+const VERSION = '1.8.0';             // bump on every change to the game
 const BOT_MAX = 3;                   // highest autopilot version the menus offer; 4 is V3.1 HUMAN, hidden for now (its code and records are kept)
 const SETTINGS_KEY = 'flappy-skies.settings';
 
@@ -631,6 +711,10 @@ const STR = {
     language: 'LANGUAGE', difficulty: 'DIFFICULTY',
     easy: 'EASY', normal: 'NORMAL', hard: 'HARD', custom: 'CUSTOM',
     gap: 'GAP', speed: 'SPEED', spacing: 'SPACING', gravity: 'GRAVITY',
+    move: 'PIPE MOTION', moveAmp: 'SWING (PX)', moveSpeed: 'SWING SPEED', moveGrow: 'SWING GROWS WITH EACH PIPE',
+    moveOn: 'THE GAPS SLIDE UP AND DOWN', moveOff: 'SWING 0: THE PIPES STAND STILL', moveZero: 'SWITCH MOTION OFF',
+    haptic: 'HAPTICS', hapSub: 'ONE FIXED TICK: STRONGER = MORE TICKS', hapPower: 'STRENGTH', hapGap: 'TICK GAP',
+    hapFlap: 'ON FLAP', hapScore: 'ON POINT', hapDie: 'ON CRASH', hapTest: 'TEST',
     gameOver: 'GAME OVER', score: 'SCORE', medal: 'MEDAL', noMedal: 'NO MEDAL',
     bronze: 'BRONZE', silver: 'SILVER', gold: 'GOLD', platinum: 'PLATINUM',
     isNew: 'NEW', retry: 'RETRY',
@@ -658,15 +742,19 @@ const STR = {
     interface: 'INTERFACE', menuBtnOpt: 'MENU BUTTON', menuBtnSub: 'ON THE GAME OVER SCREEN',
     tapRetry: 'TAP TO RETRY', tapRetrySub: 'TAP BELOW THE CARD STARTS A NEW RUN',
     recView: 'RECORDS SHOW', rv_date: 'DATE', rv_datetime: 'DATE AND TIME', rv_duration: 'RUN TIME',
-    musicAuto: 'AUTO-SWITCH', musicAutoSub: 'A NEW TRACK EVERY MINUTE',
-    trk_lofi: 'LO-FI', trk_sunset: 'SUNSET', trk_orbit: 'ORBIT', trk_random: 'RANDOM',
+    musicAuto: 'AUTO-SWITCH', musicAutoSub: 'A NEW TRACK AFTER THE TIME BELOW',
+    ordSeq: 'IN ORDER', ordRand: 'RANDOM', musicEvery: 'SWITCH EVERY',
+    trk_lofi: 'LO-FI', trk_sunset: 'SUNSET', trk_orbit: 'ORBIT', trk_forest: 'FOREST', trk_rain: 'RAIN', trk_funk: 'FUNK', trk_waltz: 'WALTZ',
     dbgCheats: 'CHEATS', dbgTime: 'TIME AND SKY', dbgData: 'DATA', classicView: 'CLASSIC VIEW',
     botVer: 'VERSION', bot1: 'V1 NOOB', bot2: 'V2 PRO', bot3: 'V3 GOD', bot4: 'V3.1 HUMAN', botRestart: 'AUTO RESTART',
     botSave: 'SAVE RECORDS', botShow: 'SHOW IN RECORDS', botRuns: 'RUNS', botAvg: 'AVERAGE',
     botSaveSub: 'SEPARATE LISTS PER VERSION AND MODE', botShowSub: 'ONLY THE LIST VIEW CHANGES',
     botReset: 'RESET STATS', debugFirst: 'TURN DEBUG ON FIRST', recBot: 'AUTOPILOT',
     noSaveShort: 'RECORDS ARE NOT SAVED', botClear: 'CLEAR BOT RECORDS', tapAgain: 'TAP AGAIN TO CONFIRM',
-    classicSub: 'THE OLD COMPACT LIST', min: 'MIN'
+    classicSub: 'THE OLD COMPACT LIST', min: 'MIN',
+    rdTitle: 'RECORD', rdPlace: 'PLACE', rdDate: 'DATE', rdTime: 'RUN TIME', rdPace: 'POINTS PER SECOND', rdOfBest: 'OF THE BEST RUN',
+    rdUnknown: 'UNKNOWN', rdGhost: 'GHOST', rdShare: 'SHARE', rdProto: 'PROTOTYPE', rdGhostSoon: 'GHOSTS ARE COMING', rdSaved: 'PICTURE SAVED',
+    rdShareFail: 'COULD NOT SHARE', rdWait: 'DRAWING THE CARD', rdFoot: 'FLAPPY SKIES'
   },
   ru: {
     newBest: 'НОВЫЙ РЕКОРД!', best: 'РЕКОРД', getReady: 'ГОТОВЬСЯ', tapHint: 'ТАП / КЛИК / ПРОБЕЛ',
@@ -675,6 +763,10 @@ const STR = {
     language: 'ЯЗЫК', difficulty: 'СЛОЖНОСТЬ',
     easy: 'ЛЕГКО', normal: 'СРЕДНЕ', hard: 'СЛОЖНО', custom: 'СВОЯ',
     gap: 'ПРОХОД', speed: 'СКОРОСТЬ', spacing: 'ИНТЕРВАЛ', gravity: 'ГРАВИТАЦИЯ',
+    move: 'ХОД ТРУБ', moveAmp: 'РАЗМАХ (PX)', moveSpeed: 'СКОРОСТЬ ХОДА', moveGrow: 'РОСТ РАЗМАХА С КАЖДОЙ ТРУБОЙ',
+    moveOn: 'ПРОХОД ЕЗДИТ ВВЕРХ И ВНИЗ', moveOff: 'РАЗМАХ 0: ТРУБЫ СТОЯТ', moveZero: 'ВЫКЛЮЧИТЬ ХОД ТРУБ',
+    haptic: 'ВИБРО', hapSub: 'ТИК ОДИН: СИЛЬНЕЕ = БОЛЬШЕ ТИКОВ', hapPower: 'СИЛА', hapGap: 'ПАУЗА МЕЖДУ ТИКАМИ',
+    hapFlap: 'НА ВЗМАХ', hapScore: 'НА ОЧКО', hapDie: 'НА УДАР', hapTest: 'ПРОВЕРИТЬ',
     gameOver: 'КОНЕЦ ИГРЫ', score: 'СЧЁТ', medal: 'МЕДАЛЬ', noMedal: 'НЕТ МЕДАЛИ',
     bronze: 'БРОНЗА', silver: 'СЕРЕБРО', gold: 'ЗОЛОТО', platinum: 'ПЛАТИНА',
     isNew: 'НОВЫЙ', retry: 'ЕЩЁ РАЗ',
@@ -702,15 +794,19 @@ const STR = {
     interface: 'ИНТЕРФЕЙС', menuBtnOpt: 'КНОПКА «МЕНЮ»', menuBtnSub: 'НА ЭКРАНЕ ПРОИГРЫША',
     tapRetry: 'ТАП ДЛЯ РЕСТАРТА', tapRetrySub: 'ТАП ПОД КАРТОЧКОЙ НАЧИНАЕТ НОВУЮ ИГРУ',
     recView: 'РЕКОРДЫ ПОКАЗЫВАЮТ', rv_date: 'ДАТУ', rv_datetime: 'ДАТУ И ВРЕМЯ', rv_duration: 'ВРЕМЯ ЗАБЕГА',
-    musicAuto: 'АВТОСМЕНА', musicAutoSub: 'НОВЫЙ ТРЕК КАЖДУЮ МИНУТУ',
-    trk_lofi: 'ЛОУ-ФАЙ', trk_sunset: 'ЗАКАТ', trk_orbit: 'ОРБИТА', trk_random: 'СЛУЧАЙНЫЙ',
+    musicAuto: 'АВТОСМЕНА', musicAutoSub: 'НОВЫЙ ТРЕК ПО ТАЙМЕРУ НИЖЕ',
+    ordSeq: 'ПО ПОРЯДКУ', ordRand: 'СЛУЧАЙНО', musicEvery: 'МЕНЯТЬ КАЖДЫЕ',
+    trk_lofi: 'ЛОУ-ФАЙ', trk_sunset: 'ЗАКАТ', trk_orbit: 'ОРБИТА', trk_forest: 'ЛЕС', trk_rain: 'ДОЖДЬ', trk_funk: 'ФАНК', trk_waltz: 'ВАЛЬС',
     dbgCheats: 'ЧИТЫ', dbgTime: 'ВРЕМЯ И НЕБО', dbgData: 'ДАННЫЕ', classicView: 'КЛАССИЧЕСКИЙ ВИД',
     botVer: 'ВЕРСИЯ', bot1: 'V1 НУБ', bot2: 'V2 ПРО', bot3: 'V3 БОГ', bot4: 'V3.1 ЧЕЛОВЕК', botRestart: 'АВТОРЕСТАРТ',
     botSave: 'СОХРАНЯТЬ РЕКОРДЫ', botShow: 'ПОКАЗЫВАТЬ В РЕКОРДАХ', botRuns: 'ЗАБЕГОВ', botAvg: 'СРЕДНЕЕ',
     botSaveSub: 'ОТДЕЛЬНО ДЛЯ ВЕРСИИ И РЕЖИМА', botShowSub: 'МЕНЯЕТСЯ ТОЛЬКО СПИСОК',
     botReset: 'СБРОС СТАТЫ', debugFirst: 'СНАЧАЛА ВКЛЮЧИ ДЕБАГ', recBot: 'АВТОПИЛОТ',
     noSaveShort: 'РЕКОРДЫ НЕ СОХРАНЯЮТСЯ', botClear: 'СТЕРЕТЬ РЕКОРДЫ БОТА', tapAgain: 'ЕЩЁ РАЗ ДЛЯ ПОДТВЕРЖДЕНИЯ',
-    classicSub: 'СТАРЫЙ КОМПАКТНЫЙ СПИСОК', min: 'МИН'
+    classicSub: 'СТАРЫЙ КОМПАКТНЫЙ СПИСОК', min: 'МИН',
+    rdTitle: 'РЕКОРД', rdPlace: 'МЕСТО', rdDate: 'ДАТА', rdTime: 'ВРЕМЯ ЗАБЕГА', rdPace: 'ОЧКОВ В СЕКУНДУ', rdOfBest: 'ОТ ЛУЧШЕГО ЗАБЕГА',
+    rdUnknown: 'НЕ ЗНАЮ', rdGhost: 'ПРИЗРАК', rdShare: 'ПОДЕЛИТЬСЯ', rdProto: 'ПРОТОТИП', rdGhostSoon: 'ПРИЗРАКИ СКОРО', rdSaved: 'КАРТИНКА СОХРАНЕНА',
+    rdShareFail: 'НЕ ВЫШЛО ПОДЕЛИТЬСЯ', rdWait: 'РИСУЮ КАРТОЧКУ', rdFoot: 'FLAPPY SKIES'
   }
 };
 const MONTHS = {
@@ -736,22 +832,29 @@ const CUSTOM_RANGES = {
   gap:     { min: 110,  max: 220,  step: 5 },
   speed:   { min: 90,   max: 220,  step: 5 },
   spacing: { min: 150,  max: 260,  step: 5 },
-  gravity: { min: 1000, max: 2400, step: 100 }
+  gravity: { min: 1000, max: 2400, step: 100 },
+  // sliding pipes (custom mode only). Swing 0 means the pipes stand still. Speed and growth are stored in tenths: 18 = 1.8
+  moveAmp:   { min: 0,  max: 70, step: 2 },     // how far a gap slides up and down, px each way
+  moveSpeed: { min: 8,  max: 32, step: 2 },     // how fast it slides (radians per second, x10)
+  moveGrow:  { min: 0,  max: 60, step: 5 }      // how much the swing grows with every pipe, px x10 (0 = full swing from the start)
 };
 const SFX_NAMES = ['classic', 'soft', 'retro', 'bubble', 'wood', 'toon', 'space'];   // sound variants, classic is the original
-const TRACK_NAMES = ['dawn', 'arcade', 'night', 'lofi', 'sunset', 'orbit'];
+const TRACK_NAMES = ['dawn', 'arcade', 'night', 'lofi', 'sunset', 'orbit', 'forest', 'rain', 'funk', 'waltz'];
+const MUSIC_ORDERS = ['seq', 'rand'];                   // auto-switch: the next track in the list, or a random other one
+const MUSIC_EVERY = [30, 60, 120, 180, 300, 600];       // auto-switch: seconds a track plays before the next one takes over
 const REC_VIEWS = ['date', 'datetime', 'duration'];     // what the records screen shows on the right of each run
 const SET = {
   lang: (navigator.language || '').toLowerCase().indexOf('ru') === 0 ? 'ru' : 'en',
   diff: 'normal',
-  custom: { gap: 158, speed: 138, spacing: 196, gravity: 1500 },
+  custom: { gap: 158, speed: 138, spacing: 196, gravity: 1500, moveAmp: 0, moveSpeed: 18, moveGrow: 0 },
   sfxOn: true, sfx: 'classic',            // sound effects on, variant
   musicOn: false, track: 'dawn',          // music is off until the player turns it on
   musicAuto: false,                       // rotate the tracks by itself
+  musicOrder: 'seq', musicEvery: 60,      // ...in list order or at random, and after this many seconds
+  haptic: { on: false, power: 2, gap: 40, flap: true, score: true, die: true },   // debug experiment: ticks (power = ticks in a row, gap in ms)
   goMenuBtn: true,                        // second button (MENU) on the game over screen
   tapRetry: true,                         // a tap below the game over card starts a new run
-  musicRandom: false,                     // "random" is picked in the track list: a random track at every start and switch
-  defaultsV: 2,                           // bumped when defaults change on purpose (v2: MENU button and tap-to-retry on)
+  defaultsV: 2,                          // bumped when defaults change on purpose (v2: MENU button and tap-to-retry on)
   recView: 'datetime',                    // records: 'date' | 'datetime' | 'duration'
   dbgClassic: false,                      // debug panel in the old compact list instead of pages
   bot: { ver: 2, restart: true, save: false, show: false },  // autopilot options (only count while debug is on)
@@ -765,7 +868,16 @@ try {
     if (SFX_NAMES.indexOf(raw.sfx) >= 0) SET.sfx = raw.sfx;
     if (typeof raw.musicOn === 'boolean') SET.musicOn = raw.musicOn;
     if (TRACK_NAMES.indexOf(raw.track) >= 0) SET.track = raw.track;
-    ['musicAuto', 'musicRandom', 'goMenuBtn', 'tapRetry', 'dbgClassic'].forEach(k => { if (typeof raw[k] === 'boolean') SET[k] = raw[k]; });
+    ['musicAuto', 'goMenuBtn', 'tapRetry', 'dbgClassic'].forEach(k => { if (typeof raw[k] === 'boolean') SET[k] = raw[k]; });
+    if (MUSIC_ORDERS.indexOf(raw.musicOrder) >= 0) SET.musicOrder = raw.musicOrder;
+    else if (raw.musicRandom === true) SET.musicOrder = 'rand';                  // the old "random" track entry became an order choice
+    if (MUSIC_EVERY.indexOf(raw.musicEvery) >= 0) SET.musicEvery = raw.musicEvery;
+    if (raw.haptic) {
+      const h = raw.haptic;
+      ['on', 'flap', 'score', 'die'].forEach(k => { if (typeof h[k] === 'boolean') SET.haptic[k] = h[k]; });
+      if ((h.power | 0) === h.power && h.power >= 1 && h.power <= 5) SET.haptic.power = h.power;
+      if ((h.gap | 0) === h.gap && h.gap >= 20 && h.gap <= 120) SET.haptic.gap = h.gap;
+    }
     if (raw.defaultsV !== 2) { SET.goMenuBtn = true; SET.tapRetry = true; }      // one-time switch to the new defaults, then they are his again
     if (REC_VIEWS.indexOf(raw.recView) >= 0) SET.recView = raw.recView;
     if (raw.skin && typeof raw.skin.id === 'string' && raw.skin.id.length < 20 && (raw.skin.v | 0) === raw.skin.v && raw.skin.v >= 0 && raw.skin.v < 8) SET.skin = { id: raw.skin.id, v: raw.skin.v };
@@ -787,7 +899,12 @@ function tr(key) { return (STR[SET.lang] && STR[SET.lang][key]) || STR.en[key] |
 function diffParams() {
   if (SET.diff === 'custom') {
     const c = SET.custom;
-    return { gap: c.gap, floor: Math.max(90, c.gap - 26), speed: c.speed, spacing: c.spacing, gravity: c.gravity };
+    const q = { gap: c.gap, floor: Math.max(90, c.gap - 26), speed: c.speed, spacing: c.spacing, gravity: c.gravity };
+    if (c.moveAmp > 0) {                  // same shape as the hardcore preset's "move" block
+      const f = c.moveSpeed / 10, grow = c.moveGrow / 10;
+      q.move = { a0: grow > 0 ? Math.min(c.moveAmp, 14) : c.moveAmp, step: grow, max: c.moveAmp, fq: [f * 0.85, f * 1.15], delta: 125 };
+    }
+    return q;
   }
   return PRESETS[SET.diff];
 }
@@ -815,6 +932,7 @@ const UI = {
   skins: false, skinSel: 'classic', skinVar: 0,      // skins screen: which card and colourway is being looked at
   unlocked: false, pin: '', pinFails: 0, pinLockUntil: 0, pinShake: 0, pinWrong: false,
   press: null, confirmUntil: 0, records: false, recMode: 'normal', recTab: 'mine',
+  recDetail: null,                                    // records: { m: mode, i: place in that list, blob: the share picture once drawn, msgUntil, msg }
   dpage: 'root', resetUntil: 0, botClearUntil: 0       // debug tab: its page ('root' | 'cheats' | 'time' | 'bot' | 'data'), two-tap confirms
 };
 const HOLD_MS = 700;                  // how long the version text has to be held to reach the debug menu
@@ -1175,11 +1293,19 @@ function pipeHit(p) {
 // Particles & popups
 // ---------------------------------------------------------------------------
 const FEATHER_COLS = ['#ffd23f', '#ffb100', '#fff1a8', '#ff9f1c'];
+// the feathers that fly off take the colours of the worn skin (the classic yellow when none is worn)
+function featherLook() {
+  const w = wornSkin();
+  if (!w) return { cols: FEATHER_COLS, line: 'rgba(120,70,0,0.5)' };
+  const v = w.sk.vars[w.vi];
+  return { cols: [v.wing, v.a, v.belly, v.tail, v.b], line: v.line };
+}
 function emitFeathers(n, x, y, spread, up) {
+  const look = featherLook();
   for (let i = 0; i < n; i++) {
     const a = rand(0, TAU), sp = rand(30, spread);
     G.feathers.push({ x: x + rand(-6, 6), y: y + rand(-6, 6), vx: Math.cos(a) * sp - 40, vy: Math.sin(a) * sp - (up || 0),
-      rot: rand(0, TAU), vr: rand(-6, 6), life: 0, max: rand(0.7, 1.4), s: rand(3, 5.5), col: FEATHER_COLS[(Math.random() * FEATHER_COLS.length) | 0] });
+      rot: rand(0, TAU), vr: rand(-6, 6), life: 0, max: rand(0.7, 1.4), s: rand(3, 5.5), col: look.cols[(Math.random() * look.cols.length) | 0], line: look.line });
   }
 }
 function emitSparkles(x, y) {
@@ -1532,7 +1658,7 @@ function drawParticles() {
     ctx.save(); ctx.translate(f.x, f.y); ctx.rotate(f.rot); ctx.globalAlpha = a;
     ctx.fillStyle = f.col;
     ctx.beginPath(); ctx.moveTo(0, -f.s); ctx.quadraticCurveTo(f.s * 0.9, 0, 0, f.s * 1.3); ctx.quadraticCurveTo(-f.s * 0.9, 0, 0, -f.s); ctx.fill();
-    ctx.strokeStyle = 'rgba(120,70,0,0.5)'; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.moveTo(0, -f.s * 0.8); ctx.lineTo(0, f.s * 1.1); ctx.stroke();
+    ctx.strokeStyle = f.line; ctx.globalAlpha = a * 0.6; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.moveTo(0, -f.s * 0.8); ctx.lineTo(0, f.s * 1.1); ctx.stroke();
     ctx.restore();
   }
   for (const r of G.rings) {
@@ -1814,6 +1940,8 @@ function drawIcon(kind, cx, cy, col) {
     ctx.beginPath(); ctx.arc(0, 0, 7.5, 0, TAU); ctx.stroke();
     ctx.beginPath(); ctx.arc(0, 0, 12, -0.6, 0.6); ctx.stroke();
     ctx.beginPath(); ctx.arc(0, 0, 12, Math.PI - 0.6, Math.PI + 0.6); ctx.stroke();
+  } else if (kind === 'pulse') {
+    ctx.beginPath(); ctx.moveTo(-12, 0); ctx.lineTo(-7, 0); ctx.lineTo(-4, -9); ctx.lineTo(1, 9); ctx.lineTo(4, -5); ctx.lineTo(6, 0); ctx.lineTo(12, 0); ctx.stroke();
   } else if (kind === 'clock') {
     ctx.beginPath(); ctx.arc(0, 0, 10, 0, TAU); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(0, -6); ctx.lineTo(0, 0); ctx.lineTo(5, 3); ctx.stroke();
@@ -1942,7 +2070,7 @@ function openRunPanel() { UI.screen = 'panel'; UI.tab = 'menu'; UI.page = 'root'
 // BACK button of the panel: one step up (pin -> menu, sub page -> root), at the top it closes the panel
 function backTap() {
   if (UI.tab === 'pin') { UI.tab = 'menu'; UI.pin = ''; return; }
-  if (UI.tab === 'menu' && UI.page !== 'root') { UI.page = 'root'; return; }
+  if (UI.tab === 'menu' && UI.page !== 'root') { UI.page = UI.page === 'move' ? 'mode' : 'root'; return; }   // the motion page hangs off the mode page
   if (UI.tab === 'debug' && !SET.dbgClassic && UI.dpage !== 'root') { UI.dpage = 'root'; return; }
   closePanel();
 }
@@ -1981,6 +2109,7 @@ function drawMenuTab() {
   const pg = UI.page, y0 = UI.unlocked ? 138 : 90, locked = UI.locked && G.state !== 'menu';
   chunkyText(tr(pg === 'root' ? 'settings' : pg), W / 2, UI.unlocked ? 114 : 62, 28, '#ffffff', '#2a1f3d', 7);
   if (pg === 'mode') drawModePage(y0, locked);
+  else if (pg === 'move') drawMovePage(y0, locked);
   else if (pg === 'sound') drawSoundPage(y0);
   else if (pg === 'music') drawMusicPage(y0);
   else if (pg === 'interface') drawInterfacePage(y0);
@@ -1991,7 +2120,7 @@ function drawRootPage(y0) {
   const dim = 'rgba(255,255,255,0.55)';
   uiNavRow(y0, 'mode', MODE_COL[SET.diff], tr('mode'), tr(SET.diff), MODE_COL[SET.diff], open('mode'));
   uiNavRow(y0 + 60, 'sound', '#8fd3ff', tr('sound'), SET.sfxOn ? tr('sfx_' + SET.sfx) : tr('off'), SET.sfxOn ? '#ffd83d' : dim, open('sound'));
-  uiNavRow(y0 + 120, 'music', '#ff9ad5', tr('music'), SET.musicOn ? (SET.musicRandom ? tr('trk_random') : tr('trk_' + SET.track)) : tr('off'), SET.musicOn ? '#ffd83d' : dim, open('music'));
+  uiNavRow(y0 + 120, 'music', '#ff9ad5', tr('music'), SET.musicOn ? tr('trk_' + SET.track) : tr('off'), SET.musicOn ? '#ffd83d' : dim, open('music'));
   uiNavRow(y0 + 180, 'sliders', '#ffb347', tr('interface'), '', dim, open('interface'));
   // language is only two choices, so it sits right in the list
   const ly = y0 + 240;
@@ -2024,17 +2153,37 @@ function drawLeaveButton(y) {
   UI.hits.push({ x: 24, y, w: 312, h: 44, fn: () => { if (sure) goMainMenu(); else UI.confirmUntil = performance.now() + 2500; } });
 }
 function drawModePage(y0, locked) {
-  MODES.forEach((m, i) => uiRadio(y0 + i * 42, tr(m), SET.diff === m, () => setMode(m), { col: MODE_COL[m], h: 36, disabled: locked && SET.diff !== m }));
+  MODES.forEach((m, i) => uiRadio(y0 + i * 38, tr(m), SET.diff === m, () => setMode(m), { col: MODE_COL[m], h: 32, disabled: locked && SET.diff !== m }));
   // the numbers behind the mode: read-only for presets, editable only for custom and only outside a run
-  const p = diffParams(), edit = SET.diff === 'custom' && !locked, ny = y0 + 5 * 42 + 6;
+  const p = diffParams(), edit = SET.diff === 'custom' && !locked, ny = y0 + 5 * 38 + 4;
   ['gap', 'speed', 'spacing', 'gravity'].forEach((k, i) => {
-    const y = ny + i * 36, r = CUSTOM_RANGES[k], v = p[k];
+    const y = ny + i * 34, r = CUSTOM_RANGES[k], v = p[k];
     uiRow(y, tr(k));
     if (edit) uiStepper(y, String(v), () => bumpCustom(k, -1), () => bumpCustom(k, 1), v > r.min, v < r.max, true);
     else chunkyText(String(v), 262, y + 17, 15, 'rgba(255,255,255,0.7)', '#2a1f3d', 4);
   });
+  // the pipe motion row: the swing in px for the presets that have it, and for custom a way into the page with its settings
+  const my = ny + 4 * 34, swing = p.move ? p.move.max : 0;
+  uiRow(my, tr('move'));
+  chunkyText(swing ? swing + ' px' : tr('off'), edit ? 244 : 262, my + 17, 15, swing ? '#ffd83d' : 'rgba(255,255,255,0.7)', '#2a1f3d', 4);
+  if (SET.diff === 'custom') {
+    if (!locked) { drawChevron(321, my + 16, 'rgba(255,255,255,0.7)'); UI.hits.push({ x: 24, y: my, w: 312, h: 32, fn: () => { UI.page = 'move'; } }); }
+  }
   const note = locked ? tr('lockedNote') : SET.diff === 'hardcore' ? tr('hcNote') : SET.diff === 'custom' ? tr('customNote') : '';
-  if (note) chunkyText(note, W / 2, ny + 4 * 36 + 10, 11, '#ffd83d', '#4a2a00', 3);
+  if (note) chunkyText(note, W / 2, ny + 5 * 34 + 8, 11, '#ffd83d', '#4a2a00', 3);
+}
+// custom mode: the sliding pipes. A swing of 0 switches the motion off, so "all zero" is the same as no motion at all.
+function drawMovePage(y0, locked) {
+  const c = SET.custom;
+  const rows = [['moveAmp', String(c.moveAmp)], ['moveSpeed', (c.moveSpeed / 10).toFixed(1)], ['moveGrow', (c.moveGrow / 10).toFixed(1)]];
+  rows.forEach(([k, txt], i) => {
+    const y = y0 + i * 70, r = CUSTOM_RANGES[k];
+    uiLabel(tr(k), 24, y);
+    ctx.fillStyle = 'rgba(255,255,255,0.08)'; roundRect(24, y + 12, 312, 40, 9); ctx.fill();
+    uiStepper(y + 16, txt, () => bumpCustom(k, -1), () => bumpCustom(k, 1), !locked && c[k] > r.min, !locked && c[k] < r.max, true, locked);
+  });
+  chunkyText(tr(locked ? 'lockedNote' : c.moveAmp ? 'moveOn' : 'moveOff'), W / 2, y0 + 3 * 70 + 6, 11, '#ffd83d', '#4a2a00', 3);
+  uiButton(24, y0 + 3 * 70 + 26, 312, 34, tr('moveZero'), () => { c.moveAmp = 0; c.moveSpeed = 18; c.moveGrow = 0; saveSettings(); applyDifficulty(); }, { size: 14, disabled: locked || (c.moveAmp === 0 && c.moveSpeed === 18 && c.moveGrow === 0) });
 }
 function drawSoundPage(y0) {
   uiSwitchRow(y0, 'sound', '#8fd3ff', tr('sound'), SET.sfxOn, () => { SET.sfxOn = !SET.sfxOn; saveSettings(); Sound.preview(); });
@@ -2045,24 +2194,29 @@ function drawSoundPage(y0) {
 function drawMusicPage(y0) {
   uiSwitchRow(y0, 'music', '#ff9ad5', tr('music'), SET.musicOn, () => { SET.musicOn = !SET.musicOn; saveSettings(); Sound.music.sync(); });
   uiSwitchRow(y0 + 60, 'repeat', '#c58bff', tr('musicAuto'), SET.musicAuto, () => { SET.musicAuto = !SET.musicAuto; saveSettings(); }, { sub: tr('musicAutoSub') });
-  uiLabel(tr('track'), 24, y0 + 134);
+  // the two auto-switch choices: order, and how long a track plays. Dimmed and dead while auto-switch is off.
+  const au = !SET.musicAuto;
+  ctx.save(); if (au) ctx.globalAlpha = 0.4;
+  uiButton(24, y0 + 120, 152, 30, tr('ordSeq'), () => { SET.musicOrder = 'seq'; saveSettings(); }, { active: SET.musicOrder === 'seq', size: 13, disabled: au });
+  uiButton(184, y0 + 120, 152, 30, tr('ordRand'), () => { SET.musicOrder = 'rand'; saveSettings(); }, { active: SET.musicOrder === 'rand', size: 13, disabled: au });
+  uiRow(y0 + 156, tr('musicEvery'));
+  const ei = MUSIC_EVERY.indexOf(SET.musicEvery);
+  uiStepper(y0 + 156, everyText(SET.musicEvery), () => { SET.musicEvery = MUSIC_EVERY[ei - 1]; saveSettings(); }, () => { SET.musicEvery = MUSIC_EVERY[ei + 1]; saveSettings(); },
+    !au && ei > 0, !au && ei < MUSIC_EVERY.length - 1, !au);
+  ctx.restore();
+  uiLabel(tr('track'), 24, y0 + 204);
   // picking a track also switches the music on, so you hear what you picked; with auto-switch the highlight follows the playing track
-  TRACK_NAMES.forEach((n, i) => uiRadio(y0 + 146 + i * 32, tr('trk_' + n), !SET.musicRandom && SET.track === n,
-    () => { SET.track = n; SET.musicRandom = false; SET.musicOn = true; saveSettings(); Sound.music.sync(); }, { h: 28 }));
-  // "random": switches to a different track right away, and every later start or switch picks a random one too
-  uiRadio(y0 + 146 + TRACK_NAMES.length * 32, tr('trk_random'), SET.musicRandom, () => {
-    const others = TRACK_NAMES.filter(n => n !== SET.track);
-    SET.track = others[Math.floor(Math.random() * others.length)];
-    SET.musicRandom = true; SET.musicOn = true; saveSettings(); Sound.music.sync();
-  }, { h: 28 });
+  TRACK_NAMES.forEach((n, i) => uiButton(24 + (i % 2) * 160, y0 + 216 + Math.floor(i / 2) * 32, 152, 28, tr('trk_' + n),
+    () => { SET.track = n; SET.musicOn = true; saveSettings(); Sound.music.sync(); }, { active: SET.track === n, size: 13 }));
 }
+function everyText(s) { return s < 60 ? s + (SET.lang === 'ru' ? ' С' : ' S') : (s / 60) + (SET.lang === 'ru' ? ' МИН' : ' MIN'); }
 
 // ---- debug tab: pages in the settings style (default), or the old compact list (SET.dbgClassic) ------------
 // Everything below the master switch does nothing until debug mode is on, and records are not saved while it is.
 function drawDebugTab() {
   if (SET.dbgClassic) drawDebugClassic(); else drawDebugPages();
 }
-const DBG_TITLES = { root: 'debug', cheats: 'dbgCheats', time: 'dbgTime', bot: 'bot', data: 'dbgData' };
+const DBG_TITLES = { root: 'debug', cheats: 'dbgCheats', time: 'dbgTime', bot: 'bot', data: 'dbgData', haptic: 'haptic' };
 function drawDebugPages() {
   const on = DBG.on, y0 = 138, pg = UI.dpage;
   chunkyText(tr(DBG_TITLES[pg] || 'debug'), W / 2, 114, 28, '#ffffff', '#2a1f3d', 7);
@@ -2070,18 +2224,33 @@ function drawDebugPages() {
   else if (pg === 'time') drawDbgTime(y0, on);
   else if (pg === 'bot') drawDbgBot(y0, on);
   else if (pg === 'data') drawDbgData(y0, on);
+  else if (pg === 'haptic') drawDbgHaptic(y0, on);
   else drawDbgRoot(y0, on);
 }
 function drawDbgRoot(y0, on) {
-  const dim = 'rgba(255,255,255,0.55)', go = p => () => { UI.dpage = p; };
+  const dim = 'rgba(255,255,255,0.55)', go = p => () => { UI.dpage = p; }, S = 54;   // rows 54 apart so that seven of them fit above BACK
   uiSwitchRow(y0, 'bug', '#ff8a7a', tr('debugMode'), on, () => { DBG.on = !DBG.on; }, { sub: tr(on ? 'noSaveShort' : 'debugFirst') });
   const cheats = ['god', 'hitbox', 'fps'].filter(k => DBG[k]).length;
-  uiNavRowD(y0 + 60, 'bolt', '#ffd83d', tr('dbgCheats'), cheats ? cheats + ' ' + tr('on') : tr('off'), cheats ? '#ffd83d' : dim, go('cheats'), !on);
+  uiNavRowD(y0 + S, 'bolt', '#ffd83d', tr('dbgCheats'), cheats ? cheats + ' ' + tr('on') : tr('off'), cheats ? '#ffd83d' : dim, go('cheats'), !on);
   const ts = DBG.timeScale !== 1, sk = DBG.sky >= 0;
-  uiNavRowD(y0 + 120, 'clock', '#8fd3ff', tr('dbgTime'), ts ? DBG.timeScale + 'x' : sk ? tr(SKY_KEYS[DBG.sky + 1]) : '', '#ffd83d', go('time'), !on);
-  uiNavRowD(y0 + 180, 'bot', '#9be668', tr('bot'), DBG.bot ? botLabel(SET.bot.ver) : tr('off'), DBG.bot ? '#ffd83d' : dim, go('bot'), !on);
-  uiNavRowD(y0 + 240, 'disk', '#c58bff', tr('dbgData'), '', dim, go('data'), !on);
-  uiSwitchRow(y0 + 300, 'sliders', '#ffb347', tr('classicView'), SET.dbgClassic, () => { SET.dbgClassic = true; saveSettings(); }, { sub: tr('classicSub') });
+  uiNavRowD(y0 + 2 * S, 'clock', '#8fd3ff', tr('dbgTime'), ts ? DBG.timeScale + 'x' : sk ? tr(SKY_KEYS[DBG.sky + 1]) : '', '#ffd83d', go('time'), !on);
+  uiNavRowD(y0 + 3 * S, 'bot', '#9be668', tr('bot'), DBG.bot ? botLabel(SET.bot.ver) : tr('off'), DBG.bot ? '#ffd83d' : dim, go('bot'), !on);
+  uiNavRowD(y0 + 4 * S, 'disk', '#c58bff', tr('dbgData'), '', dim, go('data'), !on);
+  uiNavRowD(y0 + 5 * S, 'pulse', '#ff9ad5', tr('haptic'), SET.haptic.on ? tr('on') + ' ' + SET.haptic.power : tr('off'), SET.haptic.on ? '#ffd83d' : dim, go('haptic'), !on);
+  uiSwitchRow(y0 + 6 * S, 'sliders', '#ffb347', tr('classicView'), SET.dbgClassic, () => { SET.dbgClassic = true; saveSettings(); }, { sub: tr('classicSub') });
+}
+// haptics experiment: strength is the number of ticks in a row, because an iPhone gives one fixed tick
+function drawDbgHaptic(y0, on) {
+  const h = SET.haptic, S = 54, save = () => saveSettings();
+  uiSwitchRow(y0, 'pulse', '#ff9ad5', tr('haptic'), on && h.on, () => { h.on = !h.on; save(); }, { sub: tr('hapSub'), disabled: !on });
+  uiStepRow(y0 + S, 'bolt', '#ffd83d', tr('hapPower'), String(h.power), () => { h.power--; save(); Haptic.fire(h.power, h.gap); }, () => { h.power++; save(); Haptic.fire(h.power, h.gap); },
+    h.power > 1, h.power < 5, true, !on);
+  uiStepRow(y0 + 2 * S, 'clock', '#8fd3ff', tr('hapGap'), h.gap + (SET.lang === 'ru' ? ' МС' : ' MS'), () => { h.gap -= 20; save(); }, () => { h.gap += 20; save(); },
+    h.gap > 20, h.gap < 120, h.gap !== 40, !on || h.power < 2);
+  [['hapFlap', 'flap', 'tap'], ['hapScore', 'score', 'bird'], ['hapDie', 'die', 'del']].forEach(([label, key, icon], i) => {
+    uiSwitchRow(y0 + (3 + i) * S, icon, '#8fd3ff', tr(label), h[key], () => { h[key] = !h[key]; save(); }, { disabled: !on });
+  });
+  uiButton(24, y0 + 6 * S + 2, 312, 40, tr('hapTest'), () => Haptic.fire(h.power, h.gap), { size: 16, disabled: !on });
 }
 function drawDbgCheats(y0, on) {
   [['god', 'god', 'bolt', '#ffd83d'], ['hitboxes', 'hitbox', 'box', '#ff8a7a'], ['fps', 'fps', 'mode', '#8fd3ff']].forEach(([label, key, icon, col], i) => {
@@ -2137,6 +2306,9 @@ function drawDbgData(y0, on) {
   uiButton(24, y0 + 168, 312, 44, tr('resetMods'), debugResetMods, { size: 16, disabled: !on });
   uiSwitchRow(y0 + 228, 'globe', '#6ec1ff', tr('fakeWorld'), DBG.fakeWorld, () => { DBG.fakeWorld = !DBG.fakeWorld; },
     { sub: tr('fakeWorldSub'), disabled: !on });
+  // what resize() measured: if the picture ever sits wrong on a phone, this line says why
+  chunkyText((LAYOUT.app ? 'APP ' : 'WEB ') + 'BODY ' + LAYOUT.body + '  WIN ' + LAYOUT.inner + '  SCR ' + LAYOUT.screen + '  USED ' + LAYOUT.used,
+    W / 2, y0 + 372, 9, 'rgba(255,255,255,0.7)', '#2a1f3d', 3);
   uiChoiceRow(y0 + 288, 'repeat', '#c58bff', tr('wstate'), tr('wstateSub'),
     [['ws0', 0], ['ws1', 1], ['ws2', 2], ['ws3', 3]].map(([k, n]) => ({ label: tr(k), active: DBG.worldState === n, fn: () => { DBG.worldState = n; UI.worldRetryAt = 0; } })), !on);
 }
@@ -2286,7 +2458,7 @@ function drawMenuExtras() {
     ctx.fillStyle = mm === m ? col : 'rgba(255,255,255,0.35)';
     ctx.beginPath(); ctx.arc(W / 2 + (i - 2) * 14, top + 75, 3, 0, TAU); ctx.fill();
   });
-  const openRecords = () => { UI.records = true; UI.recTab = 'mine'; UI.recMode = SET.diff; };
+  const openRecords = () => { UI.records = true; UI.recTab = 'mine'; UI.recMode = SET.diff; UI.recDetail = null; };
   uiButton(36, 522, 138, 34, tr('skins'), () => { UI.skins = true; UI.skinSel = SET.skin.id; UI.skinVar = SET.skin.v; }, { size: 14 });
   uiButton(186, 522, 138, 34, tr('records'), openRecords, { size: 14 });
 }
@@ -2311,11 +2483,107 @@ function drawRecords() {
   UI.hits = [fullHit()];                                              // a tap outside the buttons does nothing
   fillFull('rgba(10,8,30,0.93)');
   const bv = botView();            // debug checkbox: show the autopilot's lists instead of the player's
-  chunkyText(bv ? tr('recBot') + ' ' + botLabel(SET.bot.ver) : tr('records'), W / 2, 32, 30, bv ? '#9be668' : '#ffd83d', bv ? '#1e4a14' : '#6a3a00', 7);
-  uiButton(24, 54, 152, 34, tr('mine'), () => { UI.recTab = 'mine'; }, { active: UI.recTab === 'mine', size: 15 });
-  uiButton(184, 54, 152, 34, tr('world'), () => { UI.recTab = 'world'; }, { active: UI.recTab === 'world', size: 15 });
-  if (UI.recTab === 'world') drawWorldRecords(); else drawMyRecords();
-  uiButton(W / 2 - 95, 540, 190, 46, tr('back'), () => { UI.records = false; }, { active: true, size: 24 });
+  const det = UI.recDetail;       // a record was tapped: its details replace the list (the tabs and the mode arrows are hidden)
+  chunkyText(det ? tr('rdTitle') : bv ? tr('recBot') + ' ' + botLabel(SET.bot.ver) : tr('records'), W / 2, 32, 30, bv && !det ? '#9be668' : '#ffd83d', bv && !det ? '#1e4a14' : '#6a3a00', 7);
+  if (det) drawRecDetail();
+  else {
+    uiButton(24, 54, 152, 34, tr('mine'), () => { UI.recTab = 'mine'; }, { active: UI.recTab === 'mine', size: 15 });
+    uiButton(184, 54, 152, 34, tr('world'), () => { UI.recTab = 'world'; }, { active: UI.recTab === 'world', size: 15 });
+    if (UI.recTab === 'world') drawWorldRecords(); else drawMyRecords();
+  }
+  uiButton(W / 2 - 95, 540, 190, 46, tr('back'), () => { if (UI.recDetail) UI.recDetail = null; else UI.records = false; }, { active: true, size: 24 });
+}
+
+// ---- record details: opened by a tap on a row of the list. Everything stored about the run, plus two prototype buttons
+// (debug only for now): GHOST (not built yet) and SHARE (draws a picture of the record and hands it to the share sheet).
+function openRecDetail(m, i) {
+  const r = recList(m)[i];
+  if (!r) return;
+  const d = UI.recDetail = { m, i, r, blob: null, msg: '', msgUntil: 0 };
+  if (DBG.on) { try { renderShareCard(m, i + 1, r, b => { if (UI.recDetail === d) d.blob = b; }); } catch (e) {} }     // drawn now, so SHARE can answer a tap at once (iOS wants the share inside the tap)
+}
+function drawRecDetail() {
+  const d = UI.recDetail, r = d.r, m = d.m, col = MODE_COL[m], list = recList(m);
+  chunkyText(tr(m), W / 2, 74, 22, col, '#2a1f3d', 6);
+  // the card: the same paper look as the game over card
+  const cx = 30, cy = 92, cw = 300, ch = 150;
+  ctx.fillStyle = '#f5e3b3'; roundRect(cx, cy, cw, ch, 14); ctx.fill();
+  ctx.strokeStyle = '#c9a25e'; ctx.lineWidth = 4; roundRect(cx + 4, cy + 4, cw - 8, ch - 8, 11); ctx.stroke();
+  ctx.fillStyle = '#e6cf94'; roundRect(cx + 12, cy + 12, cw - 24, ch - 24, 8); ctx.fill();
+  const medal = medalFor(r.s);
+  ctx.fillStyle = '#d4b878'; ctx.beginPath(); ctx.arc(cx + 70, cy + 76, 34, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#b2924f'; ctx.lineWidth = 2; ctx.stroke();
+  if (medal) drawMedal(cx + 70, cy + 72, medal, 1);
+  ctx.font = `bold 14px ${FONT}`; ctx.fillStyle = '#b3532a'; ctx.textAlign = 'right';
+  ctx.fillText(tr('score'), cx + cw - 30, cy + 44);
+  chunkyText(String(r.s), cx + cw - 30, cy + 92, 54, '#ffffff', '#4a3a1a', 8, 'right');
+  // the numbers
+  const rows = [
+    [tr('rdPlace'), '#' + (d.i + 1)],
+    [tr('rdDate'), r.d ? fmtDate(r.d) + ' ' + new Date(r.d).getFullYear() + '  ' + pad2(new Date(r.d).getHours()) + ':' + pad2(new Date(r.d).getMinutes()) : tr('rdUnknown')],
+    [tr('rdTime'), isFinite(r.t) ? fmtDur(r.t) : tr('rdUnknown')],
+    [tr('rdPace'), isFinite(r.t) && r.t > 0 ? (r.s / r.t).toFixed(2) : tr('rdUnknown')],
+    [tr('rdOfBest'), list[0] && list[0].s > 0 ? Math.round(100 * r.s / list[0].s) + '%' : '-']
+  ];
+  rows.forEach((row, k) => {
+    const y = 254 + k * 36;
+    uiRow(y, row[0]);
+    chunkyText(row[1], 324, y + 17, 15, '#ffffff', '#2a1f3d', 4, 'right');
+  });
+  if (!DBG.on) return;
+  // prototype buttons
+  const say = key => { d.msg = tr(key); d.msgUntil = Date.now() + 2200; };
+  uiButton(24, 442, 152, 38, tr('rdGhost'), () => say('rdGhostSoon'), { size: 17 });
+  uiButton(184, 442, 152, 38, tr('rdShare'), () => shareRecord(d), { size: 17 });
+  if (Date.now() < d.msgUntil) chunkyText(d.msg, W / 2, 498, 13, '#ffffff', '#2a1f3d', 4);
+  else chunkyText(tr('rdProto'), W / 2, 498, 11, '#ffd83d', '#4a2a00', 3);
+}
+// The share picture: 360x480 logical, drawn at 2x on its own canvas with the same helpers (ctx is swapped for the time of the drawing).
+function renderShareCard(m, rank, r, done) {
+  const cv = document.createElement('canvas'); cv.width = 720; cv.height = 960;
+  const main = ctx;
+  ctx = cv.getContext('2d');
+  try { ctx.scale(2, 2); drawShareCard(m, rank, r); } finally { ctx = main; }
+  cv.toBlob(b => done(b), 'image/png');
+}
+function drawShareCard(m, rank, r) {
+  const col = MODE_COL[m];
+  const sky = ctx.createLinearGradient(0, 0, 0, 480); sky.addColorStop(0, '#1d1650'); sky.addColorStop(0.55, '#6a3a8a'); sky.addColorStop(1, '#ff9a5a');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, 360, 480);
+  ctx.fillStyle = '#ffffff';
+  for (const s of STARS) { if (s.y > 230) continue; ctx.globalAlpha = 0.35 + 0.5 * (1 - s.y / 230); ctx.beginPath(); ctx.arc(s.x, s.y * 0.9 + 6, s.r, 0, TAU); ctx.fill(); }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#6fcf4a'; ctx.fillRect(0, 436, 360, 10);
+  ctx.fillStyle = '#5b3a1e'; ctx.fillRect(0, 446, 360, 34);
+  chunkyText(tr('rdFoot'), W / 2, 46, 34, '#ffd83d', '#6a3a00', 8);
+  chunkyText(tr(m), W / 2, 90, 24, col, '#2a1f3d', 6);
+  const w = wornSkin(), sk = w ? w.sk : SKINS[0];
+  drawSkinBird(sk, w ? w.vi : 0, W / 2, 186, 3.4, 0);
+  chunkyText(String(r.s), W / 2, 290, 88, '#ffffff', '#2a1f3d', 12);
+  const medal = medalFor(r.s);
+  if (medal) drawMedal(84, 378, medal, 1);
+  const x = medal ? 258 : W / 2, al = 'center';
+  chunkyText(tr('rdPlace') + ' #' + rank, x, 356, 22, '#ffffff', '#2a1f3d', 6, al);
+  if (r.d) chunkyText(fmtDate(r.d) + ' ' + new Date(r.d).getFullYear(), x, 384, 15, 'rgba(255,255,255,0.85)', '#2a1f3d', 4, al);
+  if (isFinite(r.t)) chunkyText(fmtDur(r.t), x, 406, 15, 'rgba(255,255,255,0.85)', '#2a1f3d', 4, al);
+  chunkyText('foms7-star.github.io/flappy-skies', W / 2, 464, 12, '#ffe9c4', '#3a2410', 3);
+}
+function shareRecord(d) {
+  const say = key => { d.msg = tr(key); d.msgUntil = Date.now() + 2200; };
+  if (!d.blob) { say('rdWait'); return; }
+  const name = 'flappy-skies-' + d.m + '-' + d.r.s + '.png';
+  const file = new File([d.blob], name, { type: 'image/png' });
+  const text = 'Flappy Skies: ' + d.r.s + ' (' + tr(d.m) + ')';
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file], text }).catch(e => { if (!e || e.name !== 'AbortError') say('rdShareFail'); });     // closing the sheet is not an error
+    } else {                      // no share sheet (desktop): the picture is downloaded instead
+      const a = document.createElement('a'); a.href = URL.createObjectURL(d.blob); a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      say('rdSaved');
+    }
+  } catch (e) { say('rdShareFail'); }
 }
 function drawMyRecords() {
   const cycle = d => () => { UI.recMode = MODES[(MODES.indexOf(UI.recMode) + d + MODES.length) % MODES.length]; };
@@ -2350,6 +2618,7 @@ function drawMyRecords() {
     } else {
       chunkyText('-', 74, by + 1, 18, 'rgba(255,255,255,0.3)', '#2a1f3d', 3, 'left');
     }
+    if (r) UI.hits.push({ x: 24, y, w: 312, h: 34, fn: () => openRecDetail(m, i) });      // a tap on a record opens its details
   }
   if (!list.length) chunkyText(tr('empty'), W / 2, 330, 18, '#ffd83d', '#4a2a00', 5);
 }
@@ -2719,7 +2988,7 @@ function action() {
 }
 function togglePause() {
   if (G.state === 'menu') {                                              // Esc steps back out of the menu screens
-    if (UI.skins) UI.skins = false; else if (UI.records) UI.records = false; else if (G.paused) backTap();
+    if (UI.skins) UI.skins = false; else if (UI.records) { if (UI.recDetail) UI.recDetail = null; else UI.records = false; } else if (G.paused) backTap();
     return;
   }
   if (G.state !== 'playing' && G.state !== 'ready') return;
