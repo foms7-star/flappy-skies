@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><meta name="theme-color" content="#0d0a2b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black"><title>Flappy Skies</title>
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><meta name="theme-color" content="#0d0a2b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><title>Flappy Skies</title>
 <meta name="claude:search" content="Flappy Skies: игра в духе Flappy Bird для телефона и компьютера. Птица летит между труб, тап или пробел машет крыльями. Небо меняется от утра к ночи, есть медали, лучший счёт и звуки, которые синтезируются прямо в браузере.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Luckiest+Guy&family=Rubik:wght@900&display=swap">
 <style>
@@ -13,22 +13,28 @@ html, body {
   touch-action: none;
 }
 body {
-  display: flex; align-items: center; justify-content: center;
+  position: relative;
   background: radial-gradient(ellipse at 50% 40%, #1c1650 0%, #0d0a2b 70%);
 }
+/* The stage is placed by the script (game.js, resize): centred in the free box on wide windows, over the whole screen on tall phones. */
 #stage {
-  position: relative;
+  position: absolute; left: 0; top: 0;
   box-shadow: 0 20px 60px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.06);
   border-radius: 14px;
   overflow: hidden;
   background: #7ec8f0;
 }
+body.tall #stage { border-radius: 0; box-shadow: none; }
 canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
-@media (max-aspect-ratio: 9/16) {
-  #stage { border-radius: 0; box-shadow: none; }
+/* Invisible box padded with the iOS safe-area insets (notch, home bar, rounded corners); the script reads its padding. */
+#safe {
+  position: fixed; left: 0; top: 0; right: 0; bottom: 0;
+  box-sizing: border-box; pointer-events: none; visibility: hidden;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 </style>
 
+<div id="safe"></div>
 <div id="stage"><canvas id="c"></canvas></div>
 <script>
 (() => {
@@ -42,19 +48,49 @@ const stage = document.getElementById('stage');
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 let DPR = 1;
+const safeEl = document.getElementById('safe');   // hidden box padded with the iOS safe-area insets, read to learn where the notch and the home bar are
+const VIEW = { x: 0, y: 0, s: 1 };                  // where the 360x640 frame sits inside the canvas (CSS px) and how many CSS px one logical unit is
+const EXT = { t: 0, b: 0 };                         // extra logical height above and below the frame that the scenery fills on tall screens
+
+function safeInsets() {
+  if (!safeEl) return { t: 0, r: 0, b: 0, l: 0 };   // a page without the helper box just has no insets
+  const cs = getComputedStyle(safeEl);
+  return { t: parseFloat(cs.paddingTop) || 0, r: parseFloat(cs.paddingRight) || 0, b: parseFloat(cs.paddingBottom) || 0, l: parseFloat(cs.paddingLeft) || 0 };
+}
 
 function resize() {
   // Measure the box the page really gets (body is 100% x 100%). On an iPhone, window.innerHeight is wrong after the browser's
-  // page zoom (50% gave a game only two thirds of the free height), the body box is not.
+  // page scale change (50% gave a game only two thirds of the free height), the body box is not.
   const bb = document.body.getBoundingClientRect();
-  const vw = bb.width || window.innerWidth, vh = bb.height || window.innerHeight;
-  let cw, ch;
-  if (vw / vh < W / H) { cw = vw; ch = vw * H / W; } else { ch = vh; cw = vh * W / H; }
-  cw = Math.floor(cw); ch = Math.floor(ch);
-  stage.style.width = cw + 'px'; stage.style.height = ch + 'px';
+  const vw = Math.floor(bb.width || window.innerWidth), vh = Math.floor(bb.height || window.innerHeight);
+  const sa = safeInsets();
+  const aw = Math.max(vw - sa.l - sa.r, 1), ah = Math.max(vh - sa.t - sa.b, 1);   // the free box: inside the notch, the home bar and the rounded corners
+  const tall = aw / ah < W / H;
   DPR = Math.min(window.devicePixelRatio || 1, 3);
-  canvas.width = Math.round(cw * DPR); canvas.height = Math.round(ch * DPR);
-  ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+  document.body.classList.toggle('tall', tall);
+  if (tall) {
+    // Tall phone: the canvas covers the whole screen (edge to edge), the 9:16 frame sits centred in the free box and the sky above
+    // and the ground below are drawn further (EXT), so nothing is a dark bar and nothing important is under the notch.
+    const s = aw / W;
+    VIEW.s = s; VIEW.x = sa.l; VIEW.y = sa.t + (ah - H * s) / 2;
+    EXT.t = VIEW.y / s; EXT.b = (vh - VIEW.y - H * s) / s;
+    stage.style.left = '0px'; stage.style.top = '0px'; stage.style.width = vw + 'px'; stage.style.height = vh + 'px';
+    canvas.width = Math.round(vw * DPR); canvas.height = Math.round(vh * DPR);
+  } else {
+    // Wide window (desktop, tablet, landscape): the frame fills the free height and is centred, as before.
+    const ch = Math.floor(ah), cw = Math.floor(ah * W / H);
+    VIEW.s = cw / W; VIEW.x = 0; VIEW.y = 0; EXT.t = 0; EXT.b = 0;
+    stage.style.left = Math.round(sa.l + (aw - cw) / 2) + 'px'; stage.style.top = Math.round(sa.t + (ah - ch) / 2) + 'px';
+    stage.style.width = cw + 'px'; stage.style.height = ch + 'px';
+    canvas.width = Math.round(cw * DPR); canvas.height = Math.round(ch * DPR);
+  }
+  ctx.setTransform(VIEW.s * DPR, 0, 0, VIEW.s * DPR, VIEW.x * DPR, VIEW.y * DPR);
+}
+function fillFull(style) {                           // a translucent or solid cover over the frame and the extra scenery around it
+  ctx.fillStyle = style; ctx.fillRect(-20, -EXT.t - 20, W + 40, H + EXT.t + EXT.b + 40);
+}
+function fullHit() {                                 // a hit area over the whole screen, extra scenery included: a tap there is swallowed
+  return { x: -20, y: -EXT.t - 20, w: W + 40, h: H + EXT.t + EXT.b + 40, fn: function () {} };
 }
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 250));   // iOS reports the new size late
@@ -582,7 +618,7 @@ blendPalette(0);
 // ---------------------------------------------------------------------------
 // Version, settings, language, difficulty, debug flags
 // ---------------------------------------------------------------------------
-const VERSION = '1.6.1';             // bump on every change to the game
+const VERSION = '1.7.0';             // bump on every change to the game
 const BOT_MAX = 3;                   // highest autopilot version the menus offer; 4 is V3.1 HUMAN, hidden for now (its code and records are kept)
 const SETTINGS_KEY = 'flappy-skies.settings';
 
@@ -606,7 +642,7 @@ const STR = {
     customNote: 'ONE RECORD FOR ANY CUSTOM SETTINGS',
     skins: 'SKINS', records: 'RECORDS', soon: 'COMING SOON',
     equip: 'EQUIP', equipped: 'EQUIPPED', unlocked: 'UNLOCKED', locked: 'LOCKED', youName: 'YOU',
-    skinProto: 'PROTOTYPE: THE REAL BIRD DOES NOT CHANGE', testData: 'TEST DATA',
+    skinHint: 'REACH THE SCORE IN THAT MODE TO UNLOCK', testData: 'TEST DATA',
     fakeWorld: 'FAKE WORLD RECORDS', fakeWorldSub: 'TEST LIST IN THE WORLD TAB',
     allSkins: 'ALL SKINS OPEN', allSkinsSub: 'TRY LOCKED SKINS IN A RUN',
     wstate: 'STATE', wstateSub: 'WORLD LIST', ws0: 'OK', ws1: 'LOAD', ws2: 'OFF', ws3: 'ERR',
@@ -650,7 +686,7 @@ const STR = {
     customNote: 'РЕКОРД ОДИН НА ЛЮБЫЕ НАСТРОЙКИ',
     skins: 'СКИНЫ', records: 'РЕКОРДЫ', soon: 'СКОРО',
     equip: 'НАДЕТЬ', equipped: 'НАДЕТ', unlocked: 'ОТКРЫТ', locked: 'ЗАКРЫТ', youName: 'ТЫ',
-    skinProto: 'ПРОТОТИП: НАСТОЯЩАЯ ПТИЦА НЕ МЕНЯЕТСЯ', testData: 'ТЕСТОВЫЕ ДАННЫЕ',
+    skinHint: 'НАБЕРИ СЧЁТ В ЭТОМ РЕЖИМЕ, ЧТОБЫ ОТКРЫТЬ', testData: 'ТЕСТОВЫЕ ДАННЫЕ',
     fakeWorld: 'ФЕЙК МИРОВЫЕ РЕКОРДЫ', fakeWorldSub: 'ТЕСТОВЫЙ СПИСОК ВО ВКЛАДКЕ МИРОВЫЕ',
     allSkins: 'ВСЕ СКИНЫ ОТКРЫТЫ', allSkinsSub: 'ПРОБОВАТЬ ЗАКРЫТЫЕ СКИНЫ В ЗАБЕГЕ',
     wstate: 'СТАТУС', wstateSub: 'МИРОВЫЕ РЕКОРДЫ', ws0: 'ОК', ws1: 'ЗАГР', ws2: 'НЕТ', ws3: 'ОШИБ',
@@ -683,13 +719,16 @@ const MONTHS = {
 };
 
 // gap = widest pipe opening, floor = narrowest it shrinks to, speed = world px/s,
-// spacing = distance between pipes, gravity = px/s^2. "normal" is the original tuning.
+// spacing = distance between pipes, gravity = px/s^2. The original tuning (the old "normal") is now "easy",
+// each mode below it took the numbers of the one under it (v1.7.0), and hardcore got stricter on top.
 const PRESETS = {
-  easy:   { gap: 190, floor: 160, speed: 120, spacing: 210, gravity: 1300 },
-  normal: { gap: 158, floor: 132, speed: 138, spacing: 196, gravity: 1500 },
-  hard:   { gap: 140, floor: 116, speed: 160, spacing: 184, gravity: 1650 },
-  // hardcore: tighter and faster than hard, and the gaps slide up and down (moving: true)
-  hardcore: { gap: 130, floor: 108, speed: 168, spacing: 182, gravity: 1700, moving: true }
+  easy:   { gap: 158, floor: 132, speed: 138, spacing: 196, gravity: 1500 },
+  normal: { gap: 140, floor: 116, speed: 160, spacing: 184, gravity: 1650 },
+  hard:   { gap: 130, floor: 108, speed: 168, spacing: 182, gravity: 1700 },
+  // hardcore: tighter and faster than hard, and the gaps slide up and down. move = slide size (a0 grows by step per pipe
+  // up to max, in px), fq = speed range of the slide, delta = how far apart two neighbouring gaps may sit
+  hardcore: { gap: 122, floor: 100, speed: 178, spacing: 176, gravity: 1780,
+              move: { a0: 24, step: 3.5, max: 58, fq: [1.9, 2.8], delta: 125 } }
 };
 const MODES = ['easy', 'normal', 'hard', 'hardcore', 'custom'];
 const MODE_COL = { easy: '#7be06a', normal: '#6ec1ff', hard: '#ffb02e', hardcore: '#ff5a4a', custom: '#c58bff' };
@@ -752,11 +791,11 @@ function diffParams() {
   }
   return PRESETS[SET.diff];
 }
-let MOVING = false;                  // pipes slide up and down (hardcore)
+let MOVING = null;                   // pipes slide up and down (hardcore): the slide settings, or null
 function applyDifficulty() {
   const p = diffParams();
   GAP_MAX = p.gap; GAP_MIN = p.floor; SCROLL = p.speed; PIPE_SPACING = p.spacing; GRAVITY = p.gravity;
-  MOVING = !!p.moving;
+  MOVING = p.move || null;
 }
 applyDifficulty();
 
@@ -822,7 +861,7 @@ for (let i = 0; i < 22; i++) FLIES.push({ x: hash(i * 8.3 + 200) * W, y: GROUND_
 function drawSky(dist, time) {
   const g = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
   g.addColorStop(0, rgb(PAL.top)); g.addColorStop(0.55, rgb(PAL.mid)); g.addColorStop(1, rgb(PAL.bot));
-  ctx.fillStyle = g; ctx.fillRect(-20, -20, W + 40, H + 40);
+  ctx.fillStyle = g; ctx.fillRect(-20, -EXT.t - 20, W + 40, H + EXT.t + EXT.b + 40);   // the gradient keeps its top colour above the frame
 
   // stars fade in at night
   const starA = clamp((dayT - 0.58) / 0.42, 0, 1);
@@ -847,7 +886,7 @@ function drawSky(dist, time) {
   if (sunA > 0) {
     const gr = ctx.createRadialGradient(sx, sy, 10, sx, sy, 190);
     gr.addColorStop(0, rgb(PAL.glow, PAL.glowA * sunA)); gr.addColorStop(0.4, rgb(PAL.glow, PAL.glowA * 0.35 * sunA)); gr.addColorStop(1, rgb(PAL.glow, 0));
-    ctx.fillStyle = gr; ctx.fillRect(0, 0, W, GROUND_Y);
+    ctx.fillStyle = gr; ctx.fillRect(0, -EXT.t, W, GROUND_Y + EXT.t);
     ctx.fillStyle = rgb(PAL.sun, sunA);
     ctx.beginPath(); ctx.arc(sx, sy, 30 + 6 * sunT, 0, TAU); ctx.fill();
   }
@@ -858,7 +897,7 @@ function drawSky(dist, time) {
     const mx = 280, my = lerp(470, 96, smooth(moonA));
     const gr = ctx.createRadialGradient(mx, my, 20, mx, my, 150);
     gr.addColorStop(0, `rgba(200,215,255,${0.35 * moonA})`); gr.addColorStop(1, 'rgba(200,215,255,0)');
-    ctx.fillStyle = gr; ctx.fillRect(0, 0, W, GROUND_Y);
+    ctx.fillStyle = gr; ctx.fillRect(0, -EXT.t, W, GROUND_Y + EXT.t);
     ctx.save();
     ctx.beginPath(); ctx.arc(mx, my, 26, 0, TAU); ctx.clip();
     // crescent: moon disc minus a reverse-wound bite circle (nonzero winding)
@@ -938,12 +977,14 @@ function drawTrees(dist) {
 }
 
 function drawGround(dist) {
-  const gh = H - GROUND_Y;
-  ctx.fillStyle = rgb(PAL.dirt); ctx.fillRect(-20, GROUND_Y, W + 40, gh + 20);
-  // dirt speckle stripes
+  const bottom = H + EXT.b;                                    // the ground goes on below the frame on tall screens
+  ctx.fillStyle = rgb(PAL.dirt); ctx.fillRect(-20, GROUND_Y, W + 40, bottom - GROUND_Y + 20);
+  // dirt speckle stripes, the three rows repeat every 84 px so the extra ground is not flat
   ctx.fillStyle = rgb(PAL.dirtS);
   const off2 = (dist % 40 + 40) % 40;
-  for (let x = -40 - off2; x < W + 40; x += 40) { ctx.fillRect(x + 6, GROUND_Y + 34, 18, 4); ctx.fillRect(x + 26, GROUND_Y + 52, 10, 4); ctx.fillRect(x, GROUND_Y + 68, 14, 3); }
+  for (let ry = GROUND_Y; ry < bottom; ry += 84) {
+    for (let x = -40 - off2; x < W + 40; x += 40) { ctx.fillRect(x + 6, ry + 34, 18, 4); ctx.fillRect(x + 26, ry + 52, 10, 4); ctx.fillRect(x, ry + 68, 14, 3); }
+  }
   // grass band with diagonal stripes
   const gy = GROUND_Y, gH = 22;
   ctx.fillStyle = rgb(PAL.grass); ctx.fillRect(0, gy, W, gH);
@@ -1093,16 +1134,16 @@ function spawnPipe(x) {
   const n = G.score + G.pipes.length;
   const gapH = clamp(GAP_MAX - n * 1.1, GAP_MIN, GAP_MAX);
   // hardcore: the gap slides up and down around its base line, a bit more with every pipe
-  const amp = MOVING ? Math.min(46, 16 + n * 3) : 0;
+  const amp = MOVING ? Math.min(MOVING.max, MOVING.a0 + n * MOVING.step) : 0;
   const minC = 70 + gapH / 2 + amp, maxC = GROUND_Y - 40 - gapH / 2 - amp;
   let c = rand(minC, maxC);
   if (prev) {
     // keep consecutive gaps reachable: bounded vertical change between pipes
-    const maxDelta = MOVING ? 110 : 150;
+    const maxDelta = MOVING ? MOVING.delta : 150;
     c = clamp(c, prev.baseY - maxDelta, prev.baseY + maxDelta);
     c = clamp(c, minC, maxC);
   }
-  G.pipes.push({ x, gapY: c, baseY: c, amp, ph: rand(0, TAU), fq: rand(1.4, 2.0), age: 0, gapH, passed: false, wobble: 0 });
+  G.pipes.push({ x, gapY: c, baseY: c, amp, ph: rand(0, TAU), fq: MOVING ? rand(MOVING.fq[0], MOVING.fq[1]) : rand(1.4, 2.0), age: 0, gapH, passed: false, wobble: 0 });
 }
 
 function updatePipes() {
@@ -1411,7 +1452,7 @@ function drawPipes() {
     const top = p.gapY - p.gapH / 2, bot = p.gapY + p.gapH / 2;
     const wob = p.wobble > 0 ? Math.sin(p.wobble * 12) * p.wobble * 2 : 0;
     ctx.save(); ctx.translate(wob, 0);
-    drawPipeBody(p.x, -10, PIPE_W, top + 10 - 24, true);
+    drawPipeBody(p.x, -10 - EXT.t, PIPE_W, top + 10 + EXT.t - 24, true);      // the upper pipe reaches the top of a tall screen
     drawPipeLip(p.x, top - 26, PIPE_W);
     drawPipeBody(p.x, bot + 24, PIPE_W, GROUND_Y - bot - 24 + 10, false);
     drawPipeLip(p.x, bot, PIPE_W);
@@ -1572,7 +1613,7 @@ function drawHUD() {
     ctx.restore();
     chunkyText(tr('tapHint'), W / 2, 372, 18, '#ffffff', '#2a1f3d', 5);
   }
-  if (s === 'menu' && !G.paused && UI.skins) drawSkins();           // skins prototype (debug only), also a full screen
+  if (s === 'menu' && !G.paused && UI.skins) drawSkins();           // skins screen, a full screen like the records
   else if (s === 'menu' && !G.paused && UI.records) drawRecords();       // the records screen replaces the whole main menu
   else if (s === 'menu' && !G.paused) {
     const bob = Math.sin(G.time * 2.5) * 5;
@@ -1624,7 +1665,7 @@ function drawMedal(cx, cy, kind, t) {
 function drawGameOver() {
   const t = G.overT;
   const slide = smooth(clamp(t / 0.45, 0, 1));
-  ctx.fillStyle = `rgba(10,8,30,${0.35 * slide})`; ctx.fillRect(0, 0, W, H);
+  fillFull(`rgba(10,8,30,${0.35 * slide})`);
   chunkyText(tr('gameOver'), W / 2, 150 - (1 - slide) * 40, 46, '#ff6b4a', '#4a1a10', 9);
   const cw = 270, ch = 190, cx = W / 2 - cw / 2, cy = 230 + (1 - slide) * 300;
   ctx.save(); ctx.globalAlpha = slide;
@@ -1669,7 +1710,7 @@ function drawGameOver() {
   ctx.restore();
   G.retryBtn = { x: retry.x, y: retry.y, w: retry.w, h: retry.h, ready: t > 0.5 };      // Space / Enter also retry
   UI.hits = [];
-  if (SET.tapRetry) UI.hits.push({ x: 0, y: 424, w: W, h: H - 424, fn: () => { if (G.overT > 0.9) startRun(); } });   // first = lowest priority
+  if (SET.tapRetry) UI.hits.push({ x: -20, y: 424, w: W + 40, h: H + EXT.b - 424 + 20, fn: () => { if (G.overT > 0.9) startRun(); } });   // first = lowest priority
   UI.hits.push({ x: retry.x, y: retry.y, w: retry.w, h: retry.h, fn: () => { if (G.overT > 0.5) startRun(); } });
   if (SET.goMenuBtn) UI.hits.push({ x: menu.x, y: menu.y, w: menu.w, h: menu.h, fn: () => { if (G.overT > 0.5) goMainMenu(); } });
 }
@@ -2167,7 +2208,7 @@ function drawPinTab() {
 // The plain pause screen as it always was, plus the version text at the bottom: tap it to open the panel.
 function drawPauseOverlay() {
   UI.hits = [];
-  ctx.fillStyle = 'rgba(10,8,30,0.55)'; ctx.fillRect(0, 0, W, H);
+  fillFull('rgba(10,8,30,0.55)');
   chunkyText(tr('paused'), W / 2, 280, 52, '#ffffff', '#2a1f3d', 9);
   chunkyText(tr('tapToResume'), W / 2, 330, SET.lang === 'ru' ? 17 : 20, '#ffd83d', '#6a3a00', 5);
   drawPauseButton();
@@ -2189,7 +2230,7 @@ function drawVersion(tapFn) {
 // Settings panel. The MENU / DEBUG tabs only show once the debug PIN was entered.
 function drawPanel() {
   UI.hits = [];
-  ctx.fillStyle = 'rgba(10,8,30,0.94)'; ctx.fillRect(0, 0, W, H);     // dark enough that the score underneath does not show through
+  fillFull('rgba(10,8,30,0.94)');     // dark enough that the score underneath does not show through
   if (G.state !== 'menu') drawPauseButton();
   if (UI.tab === 'debug' && !UI.unlocked) UI.tab = 'menu';
   if (UI.unlocked && UI.tab !== 'pin') {
@@ -2226,7 +2267,7 @@ function drawArrow(x, y, dir, col) {
   ctx.beginPath(); ctx.moveTo(x + dir * 9, y); ctx.lineTo(x - dir * 7, y - 12); ctx.lineTo(x - dir * 7, y + 12); ctx.closePath();
   ctx.stroke(); ctx.fill(); ctx.restore();
 }
-// Main menu only: gear, mode switcher with the record of that mode, prototype of future buttons.
+// Main menu only: gear, mode switcher with the record of that mode, the Skins and Records buttons.
 function drawMenuExtras() {
   UI.hits = [];
   const g = G.pauseBtn;
@@ -2246,12 +2287,8 @@ function drawMenuExtras() {
     ctx.beginPath(); ctx.arc(W / 2 + (i - 2) * 14, top + 75, 3, 0, TAU); ctx.fill();
   });
   const openRecords = () => { UI.records = true; UI.recTab = 'mine'; UI.recMode = SET.diff; };
-  if (DBG.on) {          // skins are only a prototype for now, visible in debug mode
-    uiButton(36, 522, 138, 34, tr('skins'), () => { UI.skins = true; UI.skinSel = SET.skin.id; UI.skinVar = SET.skin.v; }, { size: 14 });
-    uiButton(186, 522, 138, 34, tr('records'), openRecords, { size: 14 });
-  } else {
-    uiButton(110, 522, 140, 34, tr('records'), openRecords, { size: 14 });
-  }
+  uiButton(36, 522, 138, 34, tr('skins'), () => { UI.skins = true; UI.skinSel = SET.skin.id; UI.skinVar = SET.skin.v; }, { size: 14 });
+  uiButton(186, 522, 138, 34, tr('records'), openRecords, { size: 14 });
 }
 
 // ---- records screen: top 10 runs per mode on this device, plus a placeholder for online records ----------
@@ -2271,8 +2308,8 @@ function fmtRec(r) {
   return fmtDate(r.d);
 }
 function drawRecords() {
-  UI.hits = [{ x: 0, y: 0, w: W, h: H, fn: function () {} }];          // a tap outside the buttons does nothing
-  ctx.fillStyle = 'rgba(10,8,30,0.93)'; ctx.fillRect(0, 0, W, H);
+  UI.hits = [fullHit()];                                              // a tap outside the buttons does nothing
+  fillFull('rgba(10,8,30,0.93)');
   const bv = botView();            // debug checkbox: show the autopilot's lists instead of the player's
   chunkyText(bv ? tr('recBot') + ' ' + botLabel(SET.bot.ver) : tr('records'), W / 2, 32, 30, bv ? '#9be668' : '#ffd83d', bv ? '#1e4a14' : '#6a3a00', 7);
   uiButton(24, 54, 152, 34, tr('mine'), () => { UI.recTab = 'mine'; }, { active: UI.recTab === 'mine', size: 15 });
@@ -2328,20 +2365,20 @@ function drawWorldRecords() {
   chunkyText(tr('soon'), W / 2, 358, 13, 'rgba(255,255,255,0.7)', '#2a1f3d', 3);
 }
 
-// ---- skins prototype (debug only): themed birds drawn in code. Nothing here touches the real bird. ----------
+// ---- skins: themed birds drawn in code; the chosen one is worn by the real bird (SET.skin). ----------
 // a/b: body gradient, belly, wing, tail, line: outline, beak. n1/n2: dove neck sheen, eye: dove eye ring.
-// have: unlocked in the mock-up; req: [mode, score] shown on locked ones (the real rule would be a record per mode).
+// have: free from the start; req: [mode, score] the record of that mode has to reach to unlock the skin.
 const SKINS = [
   { id: 'classic', have: true, name: { en: 'CLASSIC', ru: 'КЛАССИКА' }, vars: [
     { n: { en: 'GOLD', ru: 'ЖЁЛТЫЙ' }, a: '#ffe25a', b: '#f39a12', belly: '#fff2c2', wing: '#ffd23f', tail: '#f0a020', line: '#7a4a05', beak: '#ff7a1a' }] },
-  { id: 'dove', have: true, name: { en: 'DOVE', ru: 'ГОЛУБЬ' }, vars: [
+  { id: 'dove', have: false, req: ['easy', 30], name: { en: 'DOVE', ru: 'ГОЛУБЬ' }, vars: [
     { n: { en: 'CITY', ru: 'ГОРОДСКОЙ' }, a: '#c9d1db', b: '#8d98a6', belly: '#e3e8ee', wing: '#a6b0bd', tail: '#8791a0', line: '#3b4350', beak: '#5a4a4a', n1: '#3fcf9a', n2: '#b36bff', eye: '#ff8a2a' },
     { n: { en: 'WHITE', ru: 'БЕЛЫЙ' }, a: '#ffffff', b: '#d3dae6', belly: '#ffffff', wing: '#e4e9f3', tail: '#cdd5e2', line: '#6b7585', beak: '#f08a8a', eye: '#3a3a44' },
     { n: { en: 'SLATE', ru: 'СИЗЫЙ' }, a: '#9db3cf', b: '#556f93', belly: '#c2d0e2', wing: '#7088aa', tail: '#5a7498', line: '#1f2f44', beak: '#4a3f3f', n1: '#6fe0c0', n2: '#8a7bff', eye: '#ff8a2a' },
     { n: { en: 'BROWN', ru: 'БУРЫЙ' }, a: '#c99870', b: '#8a5a3c', belly: '#e6c8a4', wing: '#a77249', tail: '#855530', line: '#3a2210', beak: '#4a3a30', n1: '#e0b050', n2: '#c0603a', eye: '#ffb02e' }] },
-  { id: 'cat', have: true, name: { en: 'CAT BIRD', ru: 'КОТОПТИЦА' }, vars: [
-    { n: { en: 'GINGER', ru: 'РЫЖИЙ' }, a: '#ffbd7a', b: '#e27a1c', belly: '#fff0dc', wing: '#f0903a', tail: '#d4691a', line: '#6a3208', beak: '#ff8fa3' },
-    { n: { en: 'GREY', ru: 'СЕРЫЙ' }, a: '#d3d8e0', b: '#8b929e', belly: '#f0f2f6', wing: '#9aa1ad', tail: '#7b828e', line: '#363b46', beak: '#ff9fb2' }] },
+  { id: 'cat', have: false, req: ['normal', 25], name: { en: 'CAT BIRD', ru: 'КОТОПТИЦА' }, vars: [
+    { n: { en: 'GINGER', ru: 'РЫЖИЙ' }, a: '#ffbd7a', b: '#e27a1c', belly: '#fff0dc', wing: '#f0903a', tail: '#d4691a', line: '#6a3208', stripe: '#a8480f', beak: '#ff8fa3' },
+    { n: { en: 'GREY', ru: 'СЕРЫЙ' }, a: '#d3d8e0', b: '#8b929e', belly: '#f0f2f6', wing: '#9aa1ad', tail: '#7b828e', line: '#363b46', stripe: '#4a505c', beak: '#ff9fb2' }] },
   { id: 'hero', have: false, req: ['hardcore', 20], name: { en: 'MASKED HERO', ru: 'ГЕРОЙ В МАСКЕ' }, vars: [
     { n: { en: 'TEAL', ru: 'БИРЮЗОВЫЙ' }, a: '#6ae6d6', b: '#1c9aa8', belly: '#d9fbf6', wing: '#17b8a2', tail: '#0f7d8a', line: '#073a44', beak: '#ffcc33' }] },
   { id: 'ninja', have: false, req: ['hard', 40], name: { en: 'NINJA', ru: 'НИНДЗЯ' }, vars: [
@@ -2351,9 +2388,10 @@ const SKINS = [
   { id: 'astro', have: false, req: ['easy', 100], name: { en: 'ASTRONAUT', ru: 'АСТРОНАВТ' }, vars: [
     { n: { en: 'WHITE', ru: 'БЕЛЫЙ' }, a: '#f4f7fb', b: '#c3cad6', belly: '#ffffff', wing: '#dde3ee', tail: '#b0b8c6', line: '#3c4558', beak: '#ffa030' }] },
 ];
-// ownership is still a mock-up flag; the debug switch "all skins" opens every one so they can be tried in a run
-const skinOwned = sk => sk.have || (DBG.on && DBG.allSkins);
-const skinReq = sk => (skinOwned(sk) ? tr('unlocked') : tr(sk.req[0]) + ' ' + sk.req[1]);
+// A skin is owned when it is free, or when the record of its mode reached the required score (local records for now, the server
+// can take over later). The debug switch "all skins" opens every one so they can be tried in a run.
+const skinOwned = sk => !!(sk.have || (sk.req && (bests[sk.req[0]] || 0) >= sk.req[1]) || (DBG.on && DBG.allSkins));
+const skinReq = sk => (skinOwned(sk) ? tr('unlocked') : tr(sk.req[0]) + ': ' + Math.min(bests[sk.req[0]] || 0, sk.req[1]) + '/' + sk.req[1]);
 // the skin the real bird wears, or null for the classic look (also when the worn one is not available any more)
 function wornSkin() {
   const sk = SKINS.find(s => s.id === SET.skin.id);
@@ -2400,8 +2438,15 @@ function drawSkinBird(sk, vi, cx, cy, sc, t, wingA) {
   ctx.beginPath(); ctx.ellipse(0, 0, 14, 12, 0, 0, TAU); strokeShape(v.line, 2);
   // marks on the body
   if (id === 'cat') {
-    ctx.strokeStyle = 'rgba(60,25,0,0.45)'; ctx.lineWidth = 1.8;
-    for (const s of [[-6, -11, -5, -6], [-1, -12, 0, -7], [4, -11.5, 4.5, -7]]) { ctx.beginPath(); ctx.moveTo(s[0], s[1]); ctx.lineTo(s[2], s[3]); ctx.stroke(); }
+    // tabby stripes: tapered wedges that start a little inside the outline (never on it) and point down along the back,
+    // in a darker shade of the cat's own colour so the grey cat gets charcoal stripes and the ginger one dark amber
+    ctx.fillStyle = v.stripe;
+    for (const s of [[-7, -9.2, 3.4, 6.2], [-1.6, -10.4, 3.6, 6.8], [4.2, -9.8, 3.2, 6]]) {
+      ctx.beginPath(); ctx.moveTo(s[0] - s[2] / 2, s[1]); ctx.lineTo(s[0] + s[2] / 2, s[1]);
+      ctx.quadraticCurveTo(s[0] + s[2] * 0.3, s[1] + s[3] * 0.6, s[0] + 0.5, s[1] + s[3]);
+      ctx.quadraticCurveTo(s[0] - s[2] * 0.3, s[1] + s[3] * 0.6, s[0] - s[2] / 2, s[1]);
+      ctx.closePath(); ctx.fill();
+    }
   }
   if (id === 'dove' && v.n1) {
     const ng = ctx.createLinearGradient(2, -8, 9, 6); ng.addColorStop(0, v.n1); ng.addColorStop(1, v.n2);
@@ -2462,8 +2507,8 @@ function drawSkinBird(sk, vi, cx, cy, sc, t, wingA) {
   ctx.restore();
 }
 function drawSkins() {
-  UI.hits = [{ x: 0, y: 0, w: W, h: H, fn: function () {} }];          // a tap outside the buttons does nothing
-  ctx.fillStyle = 'rgba(10,8,30,0.93)'; ctx.fillRect(0, 0, W, H);
+  UI.hits = [fullHit()];                                              // a tap outside the buttons does nothing
+  fillFull('rgba(10,8,30,0.93)');
   chunkyText(tr('skins'), W / 2, 32, 30, '#ffd83d', '#6a3a00', 7);
   const lang = SET.lang, sk = SKINS.find(s => s.id === UI.skinSel) || SKINS[0];
   const vi = Math.min(UI.skinVar, sk.vars.length - 1), v = sk.vars[vi], eq = SET.skin.id === sk.id && SET.skin.v === vi, own = skinOwned(sk);
@@ -2507,7 +2552,7 @@ function drawSkins() {
     fitText(s.name[lang], x + 36, y + 68, 64, 10, '#ffffff', '#2a1f3d', 3);
     UI.hits.push({ x, y, w: 72, h: 84, fn: () => { UI.skinSel = s.id; UI.skinVar = SET.skin.id === s.id ? SET.skin.v : 0; } });
   }
-  fitText(tr('skinProto'), W / 2, 492, 312, 11, '#ffd83d', '#4a2a00', 3);
+  fitText(tr('skinHint'), W / 2, 492, 312, 11, '#ffd83d', '#4a2a00', 3);
   uiButton(W / 2 - 95, 540, 190, 46, tr('back'), () => { UI.skins = false; }, { active: true, size: 24 });
 }
 
@@ -2647,13 +2692,13 @@ function render() {
   if (dayT > 0.5) {
     const v = ctx.createRadialGradient(W / 2, H * 0.45, 120, W / 2, H * 0.45, 460);
     v.addColorStop(0, 'rgba(0,0,20,0)'); v.addColorStop(1, `rgba(0,0,20,${(dayT - 0.5) * 0.7})`);
-    ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = v; ctx.fillRect(0, -EXT.t, W, H + EXT.t + EXT.b);
   }
   drawParticles();
   drawBird();
   if (dbg('hitbox')) drawHitboxes();
   ctx.restore();
-  if (G.flash > 0) { ctx.fillStyle = `rgba(255,255,255,${G.flash})`; ctx.fillRect(0, 0, W, H); }
+  if (G.flash > 0) fillFull(`rgba(255,255,255,${G.flash})`);
   drawHUD();
   if (G.state === 'over') drawGameOver();
   if (dbg('fps')) chunkyText(Math.round(DBG.fpsVal) + ' FPS', 8, 14, 12, '#ffffff', '#2a1f3d', 3, 'left');
@@ -2685,7 +2730,7 @@ function togglePause() {
 function pointer(e) {
   e.preventDefault();
   const r = canvas.getBoundingClientRect();
-  const px = (e.clientX - r.left) / r.width * W, py = (e.clientY - r.top) / r.height * H;
+  const px = (e.clientX - r.left - VIEW.x) / VIEW.s, py = (e.clientY - r.top - VIEW.y) / VIEW.s;   // logical coordinates, also outside the frame on tall screens
   const s = G.state, h = hitAt(px, py);
   if (G.paused) {
     if (h) { pressHit(h); return; }
@@ -2735,7 +2780,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('blur', () => { if (G.state === 'playing') G.paused = true; });
 requestAnimationFrame(frame);
-window.__flappy = { G, bird, SET, DBG, UI, bests, tops, get best() { return best; } };   // tiny read-only handle for automated testing
+window.__flappy = { G, bird, SET, DBG, UI, bests, tops, VIEW, EXT, resize, get best() { return best; } };   // tiny read-only handle for automated testing
 })();
 </script>
 </html>
