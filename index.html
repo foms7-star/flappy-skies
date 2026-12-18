@@ -53,7 +53,7 @@ const VIEW = { x: 0, y: 0, s: 1 };                  // where the 360x640 frame s
 const EXT = { t: 0, b: 0 };                         // extra logical height above and below the frame that the scenery fills on tall screens
 const LAYOUT = { body: '', inner: '', screen: '', used: '', app: false };   // what resize() measured, shown on the debug data page
 
-const SAFE_EXTRA = 8;                               // CSS px added to every inset the device reports (notch, home bar, rounded corners)
+const SAFE_EXTRA = 20;                              // CSS px added to every inset the device reports (notch, home bar, rounded corners)
 function safeInsets() {
   if (!safeEl) return { t: 0, r: 0, b: 0, l: 0 };   // a page without the helper box just has no insets
   const cs = getComputedStyle(safeEl);
@@ -723,7 +723,7 @@ blendPalette(0);
 // ---------------------------------------------------------------------------
 // Version, settings, language, difficulty, debug flags
 // ---------------------------------------------------------------------------
-const VERSION = '1.9.0';             // bump on every change to the game
+const VERSION = '1.9.1';             // bump on every change to the game
 // Autopilot versions the menus offer. Internal ids: 1 noob, 2 pro, 3 HACKER (the old "V3": it peeks at the game's own physics for one frame),
 // 5 GOD (shown as V4: the planner). Id 4 is V3.1 HUMAN, hidden for now (its code and records are kept; a saved 4 falls back to 3).
 const BOT_LIST = [1, 2, 3, 5];
@@ -2372,7 +2372,7 @@ function drawMusicPage(y0) {
   uiLabel(tr('track'), 24, y1 + 204);
   // picking a track also switches the music on, so you hear what you picked; with auto-switch the highlight follows the playing track.
   // Three to a row, so the page (with the volume row) still ends above BACK.
-  TRACK_NAMES.forEach((n, i) => uiButton(24 + (i % 3) * 106, y1 + 216 + Math.floor(i / 3) * 32, 100, 28, tr('trk_' + n),
+  TRACK_NAMES.forEach((n, i) => uiButton(24 + (i % 3) * 106, y1 + 216 + Math.floor(i / 3) * 30, 100, 26, tr('trk_' + n),
     () => { SET.track = n; SET.musicOn = true; saveSettings(); Sound.music.sync(); }, { active: SET.track === n, size: 12 }));
 }
 function everyText(s) { return s < 60 ? s + (SET.lang === 'ru' ? ' С' : ' S') : (s / 60) + (SET.lang === 'ru' ? ' МИН' : ' MIN'); }
@@ -2480,7 +2480,7 @@ function drawDbgData(y0, on) {
 }
 // the old compact list, 13 rows of 28 px: for anyone who liked everything on one screen
 function drawDebugClassic() {
-  const on = DBG.on, ry = i => 96 + i * 32, b = SET.bot;
+  const on = DBG.on, ry = i => 92 + i * 30, b = SET.bot;
   const row = (i, label) => {
     ctx.save(); if (!on && i > 0) ctx.globalAlpha = 0.45;
     ctx.fillStyle = 'rgba(255,255,255,0.08)'; roundRect(24, ry(i), 312, 28, 8); ctx.fill();
@@ -2571,12 +2571,12 @@ function drawPanel() {
   fillFull('rgba(10,8,30,0.94)');     // dark enough that the score underneath does not show through
   if (G.state !== 'menu') drawPauseButton();
   if (UI.tab === 'debug' && !UI.unlocked) UI.tab = 'menu';
-  if (UI.unlocked && UI.tab !== 'pin') {            // the switch sits at the bottom, between BACK and the version text
-    uiButton(24, 574, 152, 26, tr('tabMenu'), () => { UI.tab = 'menu'; }, { active: UI.tab === 'menu', size: 13 });
-    uiButton(184, 574, 152, 26, tr('tabDebug'), () => { UI.tab = 'debug'; UI.dpage = 'root'; }, { active: UI.tab === 'debug', size: 13 });
+  if (UI.unlocked && UI.tab !== 'pin') {            // the switch is glued to the bottom of the list, right above BACK; pages end by y 486
+    uiButton(24, 490, 152, 28, tr('tabMenu'), () => { UI.tab = 'menu'; }, { active: UI.tab === 'menu', size: 14 });
+    uiButton(184, 490, 152, 28, tr('tabDebug'), () => { UI.tab = 'debug'; UI.dpage = 'root'; }, { active: UI.tab === 'debug', size: 14 });
   }
   if (UI.tab === 'pin') drawPinTab(); else if (UI.tab === 'debug') drawDebugTab(); else drawMenuTab();
-  uiButton(W / 2 - 95, 520, 190, 48, tr('back'), backTap, { active: true, size: 24 });
+  uiButton(W / 2 - 95, 528, 190, 44, tr('back'), backTap, { active: true, size: 24 });
   drawVersion(function () {});
 }
 
