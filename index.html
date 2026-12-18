@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><meta name="theme-color" content="#0d0a2b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Flappy Skies"><link rel="apple-touch-icon" href="apple-touch-icon.png"><link rel="icon" type="image/png" href="icon-192.png"><link rel="manifest" href="manifest.webmanifest"><title>Flappy Skies</title>
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><meta name="theme-color" content="#0d0a2b"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black"><meta name="apple-mobile-web-app-title" content="Flappy Skies"><link rel="apple-touch-icon" href="apple-touch-icon.png"><link rel="icon" type="image/png" href="icon-192.png"><link rel="manifest" href="manifest.webmanifest"><title>Flappy Skies</title>
 <meta name="claude:search" content="Flappy Skies: игра в духе Flappy Bird для телефона и компьютера. Птица летит между труб, тап или пробел машет крыльями. Небо меняется от утра к ночи, есть медали, лучший счёт и звуки, которые синтезируются прямо в браузере.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Luckiest+Guy&family=Rubik:wght@900&display=swap">
 <style>
@@ -25,8 +25,6 @@ body {
   background: #7ec8f0;
 }
 body.tall #stage { border-radius: 0; box-shadow: none; }
-/* Home screen app on iOS: pinned to the screen itself, so the page box (which can be shorter there) does not cut it off. */
-body.standalone #stage { position: fixed; }
 canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
 /* Invisible box padded with the iOS safe-area insets (notch, home bar, rounded corners); the script reads its padding. */
 #safe {
@@ -55,10 +53,13 @@ const VIEW = { x: 0, y: 0, s: 1 };                  // where the 360x640 frame s
 const EXT = { t: 0, b: 0 };                         // extra logical height above and below the frame that the scenery fills on tall screens
 const LAYOUT = { body: '', inner: '', screen: '', used: '', app: false };   // what resize() measured, shown on the debug data page
 
+const SAFE_EXTRA = 8;                               // CSS px added to every inset the device reports (notch, home bar, rounded corners)
 function safeInsets() {
   if (!safeEl) return { t: 0, r: 0, b: 0, l: 0 };   // a page without the helper box just has no insets
   const cs = getComputedStyle(safeEl);
-  return { t: parseFloat(cs.paddingTop) || 0, r: parseFloat(cs.paddingRight) || 0, b: parseFloat(cs.paddingBottom) || 0, l: parseFloat(cs.paddingLeft) || 0 };
+  // where the device reports no inset (a desktop window, the side without a notch) nothing is added, so a plain window loses no space
+  const pad = v => { v = parseFloat(v) || 0; return v > 0 ? v + SAFE_EXTRA : 0; };
+  return { t: pad(cs.paddingTop), r: pad(cs.paddingRight), b: pad(cs.paddingBottom), l: pad(cs.paddingLeft) };
 }
 
 function resize() {
@@ -66,14 +67,11 @@ function resize() {
   // page scale change (50% gave a game only two thirds of the free height), the body box is not.
   const bb = document.body.getBoundingClientRect();
   let vw = Math.floor(bb.width || window.innerWidth), vh = Math.floor(bb.height || window.innerHeight);
-  // Home screen app on iOS: the body box came out 45 px short of the screen (a dark strip under the ground), because the page box
-  // is not the whole screen there. A home screen app always fills the screen, so the screen size is the floor (iOS only: navigator.standalone).
+  // Home screen app on iOS: the page is started with the opaque status bar ("black" in build.py), so the system draws the bar on top
+  // and the body box is the area under it. That box is the whole free area, nothing to correct here (the earlier floor to the screen
+  // size belonged to the translucent bar and left a dark strip at the bottom instead).
   const standalone = navigator.standalone === true;
   document.body.classList.toggle('standalone', standalone);
-  if (standalone) {
-    const long = Math.max(screen.width, screen.height), short = Math.min(screen.width, screen.height), land = vw > vh;
-    vw = Math.max(vw, land ? long : short); vh = Math.max(vh, land ? short : long);
-  }
   LAYOUT.body = Math.floor(bb.width) + 'x' + Math.floor(bb.height); LAYOUT.inner = window.innerWidth + 'x' + window.innerHeight;
   LAYOUT.screen = screen.width + 'x' + screen.height; LAYOUT.used = vw + 'x' + vh; LAYOUT.app = standalone;
   const sa = safeInsets();
@@ -167,21 +165,41 @@ function chunkyText(txt, x, y, size, fill, stroke, lw, align) {
 // Haptics (debug experiment). iPhone Safari has no vibrate(), but flipping an <input type="checkbox" switch> gives a native tick
 // (Safari 17.4 and later). That tick has ONE fixed strength, so "strength" here means how many ticks in a row, `gap` ms apart.
 // Where navigator.vibrate exists (Android) the strength is the length of the buzz instead. Only active while debug mode is on.
+// Why v1.8 was silent on the phone, two causes found in the ios-haptics sources and docs:
+//  1. the switch sat in a display:none label, so Safari never rendered it and nothing ticked. It is now one permanent label + switch
+//     pair in <body>, moved off screen (opacity 0), which is how the libraries do it;
+//  2. Safari only ticks inside a "user activation", and for a finger that starts at pointerUP / touchend, not at pointerdown. The game
+//     flaps on pointerdown, so a tick asked for while a finger is down waits and is played when the finger lifts (a few tens of ms later).
+//     Ticks asked for with no finger down (the score, the crash) are tried at once and stay silent on iPhone: nothing can be done there.
+// iOS 26.5 and later closed this trick on purpose (per the ios-haptics docs), so there it stays silent whatever we do.
 // ---------------------------------------------------------------------------
 const Haptic = (() => {
-  let timers = [];
-  function tick() {
-    try {
-      const l = document.createElement('label'); l.setAttribute('aria-hidden', 'true'); l.style.display = 'none';
-      const i = document.createElement('input'); i.type = 'checkbox'; i.setAttribute('switch', ''); l.appendChild(i);
-      document.head.appendChild(l); l.click(); document.head.removeChild(l);
-    } catch (e) { /* no haptics here, nothing to do */ }
+  let timers = [], lab = null, down = 0, queued = null;
+  function ensure() {
+    if (lab) return true;
+    if (!document.body) return false;
+    const css = 'position:fixed;left:-200px;top:0;width:40px;height:24px;opacity:0;pointer-events:none;margin:0';
+    const sw = document.createElement('input'); sw.type = 'checkbox'; sw.setAttribute('switch', ''); sw.id = 'hap-switch'; sw.tabIndex = -1; sw.style.cssText = css;
+    lab = document.createElement('label'); lab.setAttribute('for', 'hap-switch'); lab.setAttribute('aria-hidden', 'true'); lab.style.cssText = css;
+    document.body.appendChild(sw); document.body.appendChild(lab);
+    return true;
   }
-  function fire(power, gap) {
+  function tick() {
+    try { if (ensure()) lab.click(); } catch (e) { /* no haptics here, nothing to do */ }
+  }
+  function play(power, gap) {
     timers.forEach(clearTimeout); timers = [];
-    if (typeof navigator.vibrate === 'function') { navigator.vibrate(power * 12); return; }
     tick();
-    for (let n = 1; n < power; n++) timers.push(setTimeout(tick, n * gap));
+    for (let n = 1; n < power; n++) timers.push(setTimeout(tick, n * gap));       // WebKit lets a timer started inside a gesture count as one for about a second
+  }
+  // a finger lifting is the moment Safari accepts: play what was asked for while it was down
+  window.addEventListener('pointerdown', () => { down++; }, true);
+  window.addEventListener('pointerup', () => { down = Math.max(0, down - 1); const q = queued; queued = null; if (q) play(q.power, q.gap); }, true);
+  window.addEventListener('pointercancel', () => { down = Math.max(0, down - 1); queued = null; }, true);
+  function fire(power, gap) {
+    if (typeof navigator.vibrate === 'function') { navigator.vibrate(power * 12); return; }
+    if (down > 0) { queued = { power, gap }; return; }                               // finger is down: wait for it to lift
+    play(power, gap);
   }
   // kind: 'flap' | 'score' | 'die'. Needs debug mode, the haptics switch and that kind switched on; the autopilot never buzzes.
   function event(kind) {
@@ -570,7 +588,8 @@ const Sound = (() => {
       } }
     };
     // with auto-switch on, a track plays for SET.musicEvery seconds, then the next one takes over on a bar line
-    const FADE_OUT = 3, FADE_IN = 3, VOL = 0.35;
+    const FADE_OUT = 3, FADE_IN = 3, VOL_MAX = 0.35;
+    const vol = () => VOL_MAX * SET.musicVol / 100;             // SET.musicVol is the player's level in percent of the old fixed volume
     const autoSeconds = () => Math.max(SET.musicEvery, FADE_OUT + 2);
     let fading = false;
     // the next track: a random other one when the order is "random", otherwise the following one in the list
@@ -593,13 +612,13 @@ const Sound = (() => {
         const due = SET.musicAuto && stepN * T.sd >= autoSeconds();
         if (SET.musicAuto && !fading && stepN * T.sd >= autoSeconds() - FADE_OUT) {
           fading = true;
-          bus.gain.cancelScheduledValues(nextT); bus.gain.setValueAtTime(VOL, nextT);
+          bus.gain.cancelScheduledValues(nextT); bus.gain.setValueAtTime(vol(), nextT);
           bus.gain.linearRampToValueAtTime(0.0001, nextT + FADE_OUT);
         }
         if (due && stepN % T.steps === 0) {
           advanceTrack(); T = TRACKS[SET.track] || TRACKS.dawn; fading = false;
           bus.gain.cancelScheduledValues(nextT); bus.gain.setValueAtTime(0.0001, nextT);
-          bus.gain.linearRampToValueAtTime(VOL, nextT + FADE_IN);
+          bus.gain.linearRampToValueAtTime(vol(), nextT + FADE_IN);
         }
         T.play(Math.floor(stepN / T.steps), stepN % T.steps, nextT);
         stepN++; nextT += T.sd;
@@ -619,10 +638,16 @@ const Sound = (() => {
       setup(); stepN = 0; nextT = ac.currentTime + 0.1; playing = SET.track; fading = false;
       bus.gain.cancelScheduledValues(ac.currentTime);
       bus.gain.setValueAtTime(0.0001, ac.currentTime);
-      bus.gain.linearRampToValueAtTime(VOL, ac.currentTime + 1.2);
+      bus.gain.linearRampToValueAtTime(vol(), ac.currentTime + 1.2);
       timer = setInterval(pump, 60);
     }
-    return { sync, stop };
+    // the volume stepper: follow the new level at once (not in the middle of a track switch, which ramps by itself)
+    function setVol() {
+      if (!bus || !ac || !timer || fading) return;
+      bus.gain.cancelScheduledValues(ac.currentTime);
+      bus.gain.setTargetAtTime(vol(), ac.currentTime, 0.06);
+    }
+    return { sync, stop, setVol };
   })();
 
   return {
@@ -698,8 +723,11 @@ blendPalette(0);
 // ---------------------------------------------------------------------------
 // Version, settings, language, difficulty, debug flags
 // ---------------------------------------------------------------------------
-const VERSION = '1.8.0';             // bump on every change to the game
-const BOT_MAX = 3;                   // highest autopilot version the menus offer; 4 is V3.1 HUMAN, hidden for now (its code and records are kept)
+const VERSION = '1.9.0';             // bump on every change to the game
+// Autopilot versions the menus offer. Internal ids: 1 noob, 2 pro, 3 HACKER (the old "V3": it peeks at the game's own physics for one frame),
+// 5 GOD (shown as V4: the planner). Id 4 is V3.1 HUMAN, hidden for now (its code and records are kept; a saved 4 falls back to 3).
+const BOT_LIST = [1, 2, 3, 5];
+const botStep = (v, d) => BOT_LIST[clamp(BOT_LIST.indexOf(v) + d, 0, BOT_LIST.length - 1)];
 const SETTINGS_KEY = 'flappy-skies.settings';
 
 // Title "FLAPPY SKIES" is never translated, everything else goes through tr().
@@ -742,11 +770,11 @@ const STR = {
     interface: 'INTERFACE', menuBtnOpt: 'MENU BUTTON', menuBtnSub: 'ON THE GAME OVER SCREEN',
     tapRetry: 'TAP TO RETRY', tapRetrySub: 'TAP BELOW THE CARD STARTS A NEW RUN',
     recView: 'RECORDS SHOW', rv_date: 'DATE', rv_datetime: 'DATE AND TIME', rv_duration: 'RUN TIME',
-    musicAuto: 'AUTO-SWITCH', musicAutoSub: 'A NEW TRACK AFTER THE TIME BELOW',
+    musicAuto: 'AUTO-SWITCH', musicAutoSub: 'A NEW TRACK AFTER THE TIME BELOW', musicVol: 'VOLUME',
     ordSeq: 'IN ORDER', ordRand: 'RANDOM', musicEvery: 'SWITCH EVERY',
     trk_lofi: 'LO-FI', trk_sunset: 'SUNSET', trk_orbit: 'ORBIT', trk_forest: 'FOREST', trk_rain: 'RAIN', trk_funk: 'FUNK', trk_waltz: 'WALTZ',
     dbgCheats: 'CHEATS', dbgTime: 'TIME AND SKY', dbgData: 'DATA', classicView: 'CLASSIC VIEW',
-    botVer: 'VERSION', bot1: 'V1 NOOB', bot2: 'V2 PRO', bot3: 'V3 GOD', bot4: 'V3.1 HUMAN', botRestart: 'AUTO RESTART',
+    botVer: 'VERSION', bot1: 'V1 NOOB', bot2: 'V2 PRO', bot3: 'V3 HACKER', bot4: 'V3.1 HUMAN', bot5: 'V4 GOD', botRestart: 'AUTO RESTART',
     botSave: 'SAVE RECORDS', botShow: 'SHOW IN RECORDS', botRuns: 'RUNS', botAvg: 'AVERAGE',
     botSaveSub: 'SEPARATE LISTS PER VERSION AND MODE', botShowSub: 'ONLY THE LIST VIEW CHANGES',
     botReset: 'RESET STATS', debugFirst: 'TURN DEBUG ON FIRST', recBot: 'AUTOPILOT',
@@ -794,11 +822,11 @@ const STR = {
     interface: 'ИНТЕРФЕЙС', menuBtnOpt: 'КНОПКА «МЕНЮ»', menuBtnSub: 'НА ЭКРАНЕ ПРОИГРЫША',
     tapRetry: 'ТАП ДЛЯ РЕСТАРТА', tapRetrySub: 'ТАП ПОД КАРТОЧКОЙ НАЧИНАЕТ НОВУЮ ИГРУ',
     recView: 'РЕКОРДЫ ПОКАЗЫВАЮТ', rv_date: 'ДАТУ', rv_datetime: 'ДАТУ И ВРЕМЯ', rv_duration: 'ВРЕМЯ ЗАБЕГА',
-    musicAuto: 'АВТОСМЕНА', musicAutoSub: 'НОВЫЙ ТРЕК ПО ТАЙМЕРУ НИЖЕ',
+    musicAuto: 'АВТОСМЕНА', musicAutoSub: 'НОВЫЙ ТРЕК ПО ТАЙМЕРУ НИЖЕ', musicVol: 'ГРОМКОСТЬ',
     ordSeq: 'ПО ПОРЯДКУ', ordRand: 'СЛУЧАЙНО', musicEvery: 'МЕНЯТЬ КАЖДЫЕ',
     trk_lofi: 'ЛОУ-ФАЙ', trk_sunset: 'ЗАКАТ', trk_orbit: 'ОРБИТА', trk_forest: 'ЛЕС', trk_rain: 'ДОЖДЬ', trk_funk: 'ФАНК', trk_waltz: 'ВАЛЬС',
     dbgCheats: 'ЧИТЫ', dbgTime: 'ВРЕМЯ И НЕБО', dbgData: 'ДАННЫЕ', classicView: 'КЛАССИЧЕСКИЙ ВИД',
-    botVer: 'ВЕРСИЯ', bot1: 'V1 НУБ', bot2: 'V2 ПРО', bot3: 'V3 БОГ', bot4: 'V3.1 ЧЕЛОВЕК', botRestart: 'АВТОРЕСТАРТ',
+    botVer: 'ВЕРСИЯ', bot1: 'V1 НУБ', bot2: 'V2 ПРО', bot3: 'V3 ХАКЕР', bot4: 'V3.1 ЧЕЛОВЕК', bot5: 'V4 БОГ', botRestart: 'АВТОРЕСТАРТ',
     botSave: 'СОХРАНЯТЬ РЕКОРДЫ', botShow: 'ПОКАЗЫВАТЬ В РЕКОРДАХ', botRuns: 'ЗАБЕГОВ', botAvg: 'СРЕДНЕЕ',
     botSaveSub: 'ОТДЕЛЬНО ДЛЯ ВЕРСИИ И РЕЖИМА', botShowSub: 'МЕНЯЕТСЯ ТОЛЬКО СПИСОК',
     botReset: 'СБРОС СТАТЫ', debugFirst: 'СНАЧАЛА ВКЛЮЧИ ДЕБАГ', recBot: 'АВТОПИЛОТ',
@@ -848,13 +876,14 @@ const SET = {
   diff: 'normal',
   custom: { gap: 158, speed: 138, spacing: 196, gravity: 1500, moveAmp: 0, moveSpeed: 18, moveGrow: 0 },
   sfxOn: true, sfx: 'classic',            // sound effects on, variant
-  musicOn: false, track: 'dawn',          // music is off until the player turns it on
+  musicOn: true, track: 'waltz',          // the waltz plays from the first tap; it can be switched off or changed on the music page
+  musicVol: 70,                           // percent of the full music volume, 10..100 in steps of 10 (70 = a bit quieter than before)
   musicAuto: false,                       // rotate the tracks by itself
   musicOrder: 'seq', musicEvery: 60,      // ...in list order or at random, and after this many seconds
   haptic: { on: false, power: 2, gap: 40, flap: true, score: true, die: true },   // debug experiment: ticks (power = ticks in a row, gap in ms)
   goMenuBtn: true,                        // second button (MENU) on the game over screen
   tapRetry: true,                         // a tap below the game over card starts a new run
-  defaultsV: 2,                          // bumped when defaults change on purpose (v2: MENU button and tap-to-retry on)
+  defaultsV: 3,                          // bumped when defaults change on purpose (v2: MENU button and tap-to-retry on; v3: waltz on)
   recView: 'datetime',                    // records: 'date' | 'datetime' | 'duration'
   dbgClassic: false,                      // debug panel in the old compact list instead of pages
   bot: { ver: 2, restart: true, save: false, show: false },  // autopilot options (only count while debug is on)
@@ -878,11 +907,14 @@ try {
       if ((h.power | 0) === h.power && h.power >= 1 && h.power <= 5) SET.haptic.power = h.power;
       if ((h.gap | 0) === h.gap && h.gap >= 20 && h.gap <= 120) SET.haptic.gap = h.gap;
     }
-    if (raw.defaultsV !== 2) { SET.goMenuBtn = true; SET.tapRetry = true; }      // one-time switch to the new defaults, then they are his again
+    if ((raw.musicVol | 0) === raw.musicVol && raw.musicVol >= 10 && raw.musicVol <= 100 && raw.musicVol % 10 === 0) SET.musicVol = raw.musicVol;
+    // one-time switches to new defaults (each only when the saved settings are older than that step), then they are his again
+    if (!(raw.defaultsV >= 2)) { SET.goMenuBtn = true; SET.tapRetry = true; }
+    if (!(raw.defaultsV >= 3)) { SET.musicOn = true; SET.track = 'waltz'; }
     if (REC_VIEWS.indexOf(raw.recView) >= 0) SET.recView = raw.recView;
     if (raw.skin && typeof raw.skin.id === 'string' && raw.skin.id.length < 20 && (raw.skin.v | 0) === raw.skin.v && raw.skin.v >= 0 && raw.skin.v < 8) SET.skin = { id: raw.skin.id, v: raw.skin.v };
     if (raw.bot) {
-      if (raw.bot.ver === 1 || raw.bot.ver === 2 || raw.bot.ver === 3 || raw.bot.ver === 4) SET.bot.ver = Math.min(raw.bot.ver, BOT_MAX);   // a saved V3.1 falls back to V3 while it is hidden
+      if (BOT_LIST.indexOf(raw.bot.ver) >= 0) SET.bot.ver = raw.bot.ver; else if (raw.bot.ver === 4) SET.bot.ver = 3;   // a saved V3.1 falls back to V3 while it is hidden
       ['restart', 'save', 'show'].forEach(k => { if (typeof raw.bot[k] === 'boolean') SET.bot[k] = raw.bot[k]; });
     }
     if (raw.diff === 'custom' || Object.prototype.hasOwnProperty.call(PRESETS, raw.diff)) SET.diff = raw.diff;
@@ -919,7 +951,7 @@ applyDifficulty();
 // Debug flags live only in memory, a reload puts everything back to normal.
 // DBG.on is the master switch: only while it is on do the options below count, and records are not saved.
 const DBG = { on: false, god: false, hitbox: false, fps: false, bot: false, fakeWorld: false, worldState: 0, allSkins: false, fpsVal: 60, timeScale: 1, sky: -1,
-              stats: { 1: { runs: 0, sum: 0, best: 0 }, 2: { runs: 0, sum: 0, best: 0 }, 3: { runs: 0, sum: 0, best: 0 }, 4: { runs: 0, sum: 0, best: 0 } } };   // autopilot results per version
+              stats: { 1: { runs: 0, sum: 0, best: 0 }, 2: { runs: 0, sum: 0, best: 0 }, 3: { runs: 0, sum: 0, best: 0 }, 4: { runs: 0, sum: 0, best: 0 }, 5: { runs: 0, sum: 0, best: 0 } } };   // autopilot results per version
 function dbg(k) { return DBG.on && DBG[k]; }
 const TIME_SCALES = [0.25, 0.5, 1, 1.5, 2];
 const SKY_KEYS = ['skyAuto', 'skyMorning', 'skySunset', 'skyDusk', 'skyNight'];   // DBG.sky = index - 1
@@ -1158,7 +1190,7 @@ function saveBest() { bests[SET.diff] = best; try { localStorage.setItem(bestKey
 const TOP_KEY = 'flappy-skies.top.';
 const BOT_KEY = 'flappy-skies.bot.';        // + version + '.' + mode: the autopilot's own lists
 const tops = {};
-const botTops = { 1: {}, 2: {}, 3: {}, 4: {} };
+const botTops = { 1: {}, 2: {}, 3: {}, 4: {}, 5: {} };
 function readList(key) {
   let a = [];
   try {
@@ -1172,7 +1204,7 @@ function readList(key) {
     let a = readList(TOP_KEY + m);
     if (!a.length && bests[m] > 0) a = [{ s: bests[m], d: 0 }];
     tops[m] = a;
-    for (const v of [1, 2, 3, 4]) botTops[v][m] = readList(BOT_KEY + v + '.' + m);
+    for (const v of [1, 2, 3, 4, 5]) botTops[v][m] = readList(BOT_KEY + v + '.' + m);
   }
 })();
 function saveTops(m) { try { localStorage.setItem(TOP_KEY + m, JSON.stringify(tops[m])); } catch (e) {} }
@@ -1189,6 +1221,7 @@ function recList(m) { return botView() ? botTops[SET.bot.ver][m] : tops[m]; }
 // its own stats and, if asked, its own lists.
 function logRun(score) {
   const rec = { s: score, d: Date.now(), t: Math.round(G.runTime * 10) / 10 };
+  G.lastRec = rec; G.lastPlace = 0;       // the game over card reads these (place stays 0 when the run was not saved)
   if (DBG.on) {
     if (!G.botRun) return;
     const st = DBG.stats[G.botVer];
@@ -1199,6 +1232,7 @@ function logRun(score) {
   if (score <= 0) return;
   pushRun(tops[SET.diff], rec);
   saveTops(SET.diff);
+  G.lastPlace = tops[SET.diff].indexOf(rec) + 1;       // 0 when the run did not make the top 10
 }
 
 const G = {
@@ -1229,6 +1263,11 @@ const G = {
   runTime: 0,         // seconds of actual play in this run (shown in the records)
   botRun: false,      // the autopilot played this run (set by botThink)
   botVer: 2,          // and this is the version it used
+  lastRec: null,      // the run that just ended: { s, d, t }
+  lastPlace: 0,       // its place in the player's top 10 (0 = not saved or not in the top)
+  cardBack: false,    // game over card shows its back (run details, share)
+  flipAt: -9,         // G.time when the card last started to turn
+  cardD: null,        // data of the share button on the back: { m, r, blob, msg, msgUntil }
   pauseBtn: { x: W - 44, y: 18, w: 34, h: 34 }
 };
 
@@ -1241,6 +1280,7 @@ function resetRun() {
   G.score = 0; G.newBest = false; G.bannerT = 0; G.pillPop = 0; G.scorePop = 0;
   G.hitstop = 0; G.flash = 0; G.shake = 0; G.overT = 0; G.medalPlayed = false; G.landed = false;
   G.runDist = 0; G.runTime = 0; G.botRun = false;
+  G.lastRec = null; G.lastPlace = 0; G.cardBack = false; G.flipAt = -9; G.cardD = null;
   bird.y = 300; bird.vy = 0; bird.rot = 0; bird.wing = 0; bird.flapT = 0;
 }
 
@@ -1516,6 +1556,64 @@ function botV3() {
   if (a < BOT_LOOK && botSim(!base) > a) { if (!base) flap(); return; }   // the other choice lasts longer
   if (base) flap();
 }
+// V4 "god" (internal id 5): a planner. Every frame it searches the game's own physics, 96 frames (1.6 s) ahead, for ANY sequence of flaps that
+// never touches a pipe or the floor, depth first, trying the move toward the aim point first and remembering dead-end states so the search
+// stays small. It keeps a margin from the pipes (3 px, then 1.5, then 0) and hands over to V3 if no safe sequence exists. In the headless
+// simulation (tests/bot-v4-sim.js) it lasts about ten times longer than V3 in hardcore. One search may visit GOD_CAP nodes, so a frame stays cheap.
+const GOD_N = 96, GOD_CAP = 6000;
+function botGod() {
+  const r = BIRD_R - 2, apex = FLAP_V * FLAP_V / (2 * GRAVITY);
+  const obs = [], aim = [];                                         // what the pipes look like on each future frame (only those that can touch the bird)
+  for (let t = 0; t <= GOD_N; t++) {
+    const list = []; let a0 = null;
+    for (const p of G.pipes) {
+      const a = pipeAt(p, t * STEP);
+      if (a0 === null && a.x + PIPE_W > bird.x - BIRD_R) a0 = a.gy;
+      if (a.x > bird.x + r + 4 || a.x + PIPE_W < bird.x - r - 4) continue;
+      list.push({ x: a.x, top: a.gy - p.gapH / 2, bot: a.gy + p.gapH / 2 });
+    }
+    obs.push(list); aim.push((a0 === null ? 300 : a0) + apex * 0.5);
+  }
+  let bad = new Set(), nodes = 0, margin = 3;
+  const safe = (t, y) => {
+    const rr = (r + margin) * (r + margin);
+    for (const o of obs[t]) {
+      const cx = clamp(bird.x, o.x, o.x + PIPE_W);
+      let cy = clamp(y, -1000, o.top);
+      if ((bird.x - cx) ** 2 + (y - cy) ** 2 < rr) return false;
+      cy = clamp(y, o.bot, 10000);
+      if ((bird.x - cx) ** 2 + (y - cy) ** 2 < rr) return false;
+    }
+    return true;
+  };
+  const move = (y, vy, flapNow) => {                                 // the game's own order: flap sets the speed, then gravity, then the move
+    if (flapNow) vy = FLAP_V;
+    vy = Math.min(MAX_FALL, vy + GRAVITY * STEP); y += vy * STEP;
+    if (y < -20) { y = -20; vy = Math.max(vy, 0); }
+    return [y, vy];
+  };
+  const feas = (t, y, vy) => {
+    if (t >= GOD_N) return true;
+    if (++nodes > GOD_CAP) return false;                             // out of budget: give up, the next margin (then V3) takes over
+    const key = t * 1000000 + Math.round((y + 60) / 1.5) * 1000 + Math.round((vy + 400) / 20);
+    if (bad.has(key)) return false;
+    for (const f of (y > aim[t] ? [true, false] : [false, true])) {
+      const [ny, nvy] = move(y, vy, f);
+      if (ny + BIRD_R >= GROUND_Y || !safe(t + 1, ny)) continue;
+      if (feas(t + 1, ny, nvy)) return true;
+    }
+    bad.add(key); return false;
+  };
+  for (const m of [3, 1.5, 0]) {
+    margin = m; bad = new Set(); nodes = 0;
+    for (const f of (bird.y > aim[0] ? [true, false] : [false, true])) {
+      const [ny, nvy] = move(bird.y, bird.vy, f);
+      if (ny + BIRD_R >= GROUND_Y || !safe(1, ny)) continue;
+      if (feas(1, ny, nvy)) { if (f) flap(); return; }
+    }
+  }
+  botV3();
+}
 // V3.1 "human": V3 minus the superpowers. It reacts 50 to 170 ms late, its aim wanders a few pixels around the
 // middle of the gap, and now and then it looks away for a moment (about once in 40 s of play), so it can die.
 const HB = { bias: 0, wait: -1, cool: 0, lapse: 0 };
@@ -1534,7 +1632,7 @@ function botV4() {
     if (botPolicy(y1, vy1, dt)) HB.wait = 2 + ((Math.random() * 7) | 0);
   }
 }
-const botLabel = v => (v === 4 ? 'V3.1' : 'V' + v);
+const botLabel = v => (v === 4 ? 'V3.1' : v === 5 ? 'V4' : 'V' + v);
 function botThink() {
   if (!dbg('bot')) return;
   const s = G.state;
@@ -1546,7 +1644,7 @@ function botThink() {
   if (s === 'over') { if (SET.bot.restart && G.overT > 1.4) startRun(); return; }
   if (s !== 'playing') return;
   if (!G.botRun) { G.botRun = true; G.botVer = SET.bot.ver; }
-  if (G.botVer === 1) botV1(); else if (G.botVer === 2) botV2(); else if (G.botVer === 3) botV3(); else botV4();
+  if (G.botVer === 1) botV1(); else if (G.botVer === 2) botV2(); else if (G.botVer === 3) botV3(); else if (G.botVer === 5) botGod(); else botV4();
 }
 
 function medalFor(sc) { return sc >= 40 ? 'platinum' : sc >= 30 ? 'gold' : sc >= 20 ? 'silver' : sc >= 10 ? 'bronze' : null; }
@@ -1794,34 +1892,17 @@ function drawGameOver() {
   fillFull(`rgba(10,8,30,${0.35 * slide})`);
   chunkyText(tr('gameOver'), W / 2, 150 - (1 - slide) * 40, 46, '#ff6b4a', '#4a1a10', 9);
   const cw = 270, ch = 190, cx = W / 2 - cw / 2, cy = 230 + (1 - slide) * 300;
+  // The card turns (a tap on it flips it): the front shows medal, score and best, the back shows what the run was like
+  // and the share button. A scale across the card's centre fakes the turn, the face changes at the half.
+  const fp = smooth(clamp((G.time - G.flipAt) / 0.28, 0, 1)), ang = G.cardBack ? fp : 1 - fp;       // 0 = front .. 1 = back
+  const showBack = ang >= 0.5, turned = G.time - G.flipAt > 0.3;
   ctx.save(); ctx.globalAlpha = slide;
+  ctx.translate(W / 2, cy + ch / 2); ctx.scale(Math.max(0.02, Math.abs(Math.cos(ang * Math.PI))), 1); ctx.translate(-W / 2, -(cy + ch / 2));
   ctx.fillStyle = '#f5e3b3'; ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 8;
   roundRect(cx, cy, cw, ch, 14); ctx.fill(); ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
   ctx.strokeStyle = '#c9a25e'; ctx.lineWidth = 4; roundRect(cx + 4, cy + 4, cw - 8, ch - 8, 11); ctx.stroke();
   ctx.fillStyle = '#e6cf94'; roundRect(cx + 12, cy + 12, cw - 24, ch - 24, 8); ctx.fill();
-
-  const medal = medalFor(G.score);
-  // medal slot
-  ctx.fillStyle = '#d4b878'; ctx.beginPath(); ctx.arc(cx + 62, cy + 92, 32, 0, TAU); ctx.fill();
-  ctx.strokeStyle = '#b2924f'; ctx.lineWidth = 2; ctx.stroke();
-  if (medal && t > 0.75) drawMedal(cx + 62, cy + 88, medal, t - 0.75);
-  ctx.font = `bold 13px ${FONT}`; ctx.fillStyle = '#8a6a2a'; ctx.textAlign = 'center';
-  ctx.fillText(medal ? tr(medal) : tr('noMedal'), cx + 62, cy + 140);
-  ctx.fillText(tr('medal'), cx + 62, cy + 40);
-
-  // score & best
-  ctx.font = `bold 14px ${FONT}`; ctx.fillStyle = '#b3532a'; ctx.textAlign = 'right';
-  ctx.fillText(tr('score'), cx + cw - 30, cy + 40);
-  const shown = Math.min(G.score, Math.floor(Math.max(0, t - 0.4) * 25));
-  chunkyText(String(shown), cx + cw - 30, cy + 68, 34, '#ffffff', '#4a3a1a', 6, 'right');
-  ctx.font = `bold 14px ${FONT}`; ctx.fillStyle = '#b3532a'; ctx.textAlign = 'right';
-  ctx.fillText(tr('best'), cx + cw - 30, cy + 108);
-  chunkyText(String(best), cx + cw - 30, cy + 136, 34, '#ffffff', '#4a3a1a', 6, 'right');
-  if (G.newBest) {
-    ctx.save(); ctx.translate(cx + cw - 30, cy + 160); ctx.rotate(-0.08);
-    drawPill(-30, 0, tr('isNew'), true, 0.1 + 0.1 * Math.sin(t * 8));
-    ctx.restore();
-  }
+  if (showBack) drawCardBack(cx, cy, cw, ch); else drawCardFront(cx, cy, cw, ch, t);
   ctx.restore();
 
   // RETRY is always there. MENU (settings: "Menu button") sits under it. By default only the buttons start
@@ -1837,8 +1918,86 @@ function drawGameOver() {
   G.retryBtn = { x: retry.x, y: retry.y, w: retry.w, h: retry.h, ready: t > 0.5 };      // Space / Enter also retry
   UI.hits = [];
   if (SET.tapRetry) UI.hits.push({ x: -20, y: 424, w: W + 40, h: H + EXT.b - 424 + 20, fn: () => { if (G.overT > 0.9) startRun(); } });   // first = lowest priority
+  if (t > 0.9 && turned && slide >= 1) {
+    UI.hits.push({ x: cx, y: cy, w: cw, h: ch, fn: flipCard });                                     // a tap on the card turns it
+    if (G.cardBack) {
+      const bx = cardBackButtons(cx, cy, cw, ch);
+      if (bx.ghost) UI.hits.push({ x: bx.ghost.x, y: bx.ghost.y, w: bx.ghost.w, h: bx.ghost.h, fn: () => cardSay('rdGhostSoon') });
+      UI.hits.push({ x: bx.share.x, y: bx.share.y, w: bx.share.w, h: bx.share.h, fn: () => { if (G.cardD) shareRecord(G.cardD); } });
+    }
+  }
   UI.hits.push({ x: retry.x, y: retry.y, w: retry.w, h: retry.h, fn: () => { if (G.overT > 0.5) startRun(); } });
   if (SET.goMenuBtn) UI.hits.push({ x: menu.x, y: menu.y, w: menu.w, h: menu.h, fn: () => { if (G.overT > 0.5) goMainMenu(); } });
+}
+function flipCard() {
+  G.cardBack = !G.cardBack; G.flipAt = G.time; Sound.swoosh();
+  if (G.cardBack && !G.cardD && G.lastRec) {          // the share picture is drawn now, so the button can answer a tap at once
+    const d = G.cardD = { m: SET.diff, i: G.lastPlace - 1, r: G.lastRec, blob: null, msg: '', msgUntil: 0 };
+    try { renderShareCard(d.m, G.lastPlace, d.r, b => { if (G.cardD === d) d.blob = b; }); } catch (e) {}
+  }
+}
+function cardSay(key) { if (G.cardD) { G.cardD.msg = tr(key); G.cardD.msgUntil = Date.now() + 2200; } }
+// the two buttons on the back of the card (ghost only while debug is on): rectangles in logical coordinates
+function cardBackButtons(cx, cy, cw, ch) {
+  const y = cy + ch - 46, h = 30;
+  if (DBG.on) return { ghost: { x: cx + 18, y, w: 112, h }, share: { x: cx + cw - 18 - 112, y, w: 112, h } };
+  return { ghost: null, share: { x: cx + cw / 2 - 70, y, w: 140, h } };
+}
+// front of the card: medal, score, best, and a small "i" by the medal that tells the card can be turned
+function drawCardFront(cx, cy, cw, ch, t) {
+  const medal = medalFor(G.score);
+  ctx.fillStyle = '#d4b878'; ctx.beginPath(); ctx.arc(cx + 62, cy + 92, 32, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#b2924f'; ctx.lineWidth = 2; ctx.stroke();
+  if (medal && t > 0.75) drawMedal(cx + 62, cy + 88, medal, t - 0.75);
+  ctx.font = `bold 13px ${FONT}`; ctx.fillStyle = '#8a6a2a'; ctx.textAlign = 'center';
+  ctx.fillText(medal ? tr(medal) : tr('noMedal'), cx + 62, cy + 140);
+  ctx.fillText(tr('medal'), cx + 62, cy + 40);
+  // score & best
+  ctx.font = `bold 14px ${FONT}`; ctx.fillStyle = '#b3532a'; ctx.textAlign = 'right';
+  ctx.fillText(tr('score'), cx + cw - 30, cy + 40);
+  const shown = Math.min(G.score, Math.floor(Math.max(0, t - 0.4) * 25));
+  chunkyText(String(shown), cx + cw - 30, cy + 68, 34, '#ffffff', '#4a3a1a', 6, 'right');
+  ctx.font = `bold 14px ${FONT}`; ctx.fillStyle = '#b3532a'; ctx.textAlign = 'right';
+  ctx.fillText(tr('best'), cx + cw - 30, cy + 108);
+  chunkyText(String(best), cx + cw - 30, cy + 136, 34, '#ffffff', '#4a3a1a', 6, 'right');
+  if (G.newBest) {
+    ctx.save(); ctx.translate(cx + cw - 30, cy + 160); ctx.rotate(-0.08);
+    drawPill(-30, 0, tr('isNew'), true, 0.1 + 0.1 * Math.sin(t * 8));
+    ctx.restore();
+  }
+  if (t > 0.9 && G.lastRec) {                         // the "i" badge: a yellow dot with a drawn letter
+    const k = 1 + 0.06 * Math.sin(t * 5), bx = cx + 92, by = cy + 64;
+    ctx.save(); ctx.translate(bx, by); ctx.scale(k, k);
+    ctx.fillStyle = '#ffd83d'; ctx.strokeStyle = '#7a4a00'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, 10, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#3a2200'; ctx.beginPath(); ctx.arc(0, -4.2, 1.7, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#3a2200'; ctx.lineWidth = 2.6; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(0, -0.6); ctx.lineTo(0, 5); ctx.stroke();
+    ctx.restore();
+  }
+}
+// back of the card: place, run time, pace, share of the best score, then the buttons
+function drawCardBack(cx, cy, cw, ch) {
+  const r = G.lastRec, d = G.cardD;
+  const rows = [
+    [tr('rdPlace'), G.lastPlace > 0 ? '#' + G.lastPlace : '-'],
+    [tr('rdTime'), r && isFinite(r.t) ? fmtDur(r.t) : '-'],
+    [tr('rdPace'), r && r.t > 0 ? (r.s / r.t).toFixed(2) : '-'],
+    [tr('rdOfBest'), best > 0 ? Math.min(100, Math.round(100 * G.score / best)) + '%' : '-']
+  ];
+  rows.forEach((row, k) => {
+    const y = cy + 36 + k * 26;
+    ctx.font = `bold 11px ${FONT}`; ctx.fillStyle = '#8a6a2a'; ctx.textAlign = 'left'; ctx.fillText(row[0], cx + 24, y);
+    chunkyText(row[1], cx + cw - 24, y - 1, 15, '#ffffff', '#4a3a1a', 4, 'right');
+  });
+  const bx = cardBackButtons(cx, cy, cw, ch);
+  const small = (b, label) => {
+    ctx.fillStyle = 'rgba(60,40,10,0.14)'; roundRect(b.x, b.y, b.w, b.h, 9); ctx.fill();
+    ctx.strokeStyle = 'rgba(60,40,10,0.5)'; ctx.lineWidth = 2; roundRect(b.x, b.y, b.w, b.h, 9); ctx.stroke();
+    ctx.font = `bold 13px ${FONT}`; ctx.fillStyle = '#4a3a1a'; ctx.textAlign = 'center'; ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + 3);
+  };
+  if (bx.ghost) small(bx.ghost, tr('rdGhost'));
+  small(bx.share, tr('rdShare'));
+  if (d && Date.now() < d.msgUntil) chunkyText(d.msg, W / 2, cy + ch - 56, 12, '#ffffff', '#2a1f3d', 4);
 }
 // cols = [top, bottom, shadow, outline]
 function drawBigButton(r, label, size, cols, dy) {
@@ -2101,13 +2260,13 @@ function debugResetBest() {
 function debugResetMods() { DBG.god = DBG.hitbox = DBG.fps = DBG.bot = DBG.fakeWorld = DBG.allSkins = false; DBG.worldState = 0; DBG.timeScale = 1; DBG.sky = -1; }
 // wipes the autopilot's saved lists (both versions, every mode); the player's records stay
 function debugClearBot() {
-  for (const v of [1, 2, 3, 4]) for (const m of MODES) { botTops[v][m] = []; saveBotTops(v, m); }
+  for (const v of [1, 2, 3, 4, 5]) for (const m of MODES) { botTops[v][m] = []; saveBotTops(v, m); }
 }
 
 // ---- settings pages: root list, then mode / sound / music ------------------------------------------------
 function drawMenuTab() {
-  const pg = UI.page, y0 = UI.unlocked ? 138 : 90, locked = UI.locked && G.state !== 'menu';
-  chunkyText(tr(pg === 'root' ? 'settings' : pg), W / 2, UI.unlocked ? 114 : 62, 28, '#ffffff', '#2a1f3d', 7);
+  const pg = UI.page, y0 = 90, locked = UI.locked && G.state !== 'menu';
+  chunkyText(tr(pg === 'root' ? 'settings' : pg), W / 2, 62, 28, '#ffffff', '#2a1f3d', 7);
   if (pg === 'mode') drawModePage(y0, locked);
   else if (pg === 'move') drawMovePage(y0, locked);
   else if (pg === 'sound') drawSoundPage(y0);
@@ -2193,21 +2352,28 @@ function drawSoundPage(y0) {
 }
 function drawMusicPage(y0) {
   uiSwitchRow(y0, 'music', '#ff9ad5', tr('music'), SET.musicOn, () => { SET.musicOn = !SET.musicOn; saveSettings(); Sound.music.sync(); });
-  uiSwitchRow(y0 + 60, 'repeat', '#c58bff', tr('musicAuto'), SET.musicAuto, () => { SET.musicAuto = !SET.musicAuto; saveSettings(); }, { sub: tr('musicAutoSub') });
+  // volume: a stepper in 10 % steps; it follows at once, so you hear the new level while the music plays
+  const vOff = !SET.musicOn;
+  uiRow(y0 + 60, tr('musicVol'), vOff);
+  uiStepper(y0 + 60, SET.musicVol + '%', () => { SET.musicVol = Math.max(10, SET.musicVol - 10); saveSettings(); Sound.music.setVol(); }, () => { SET.musicVol = Math.min(100, SET.musicVol + 10); saveSettings(); Sound.music.setVol(); },
+    !vOff && SET.musicVol > 10, !vOff && SET.musicVol < 100, !vOff, vOff);
+  const y1 = y0 + 56;                                     // everything below the volume row is one row (56 px) lower than before
+  uiSwitchRow(y1 + 60, 'repeat', '#c58bff', tr('musicAuto'), SET.musicAuto, () => { SET.musicAuto = !SET.musicAuto; saveSettings(); }, { sub: tr('musicAutoSub') });
   // the two auto-switch choices: order, and how long a track plays. Dimmed and dead while auto-switch is off.
   const au = !SET.musicAuto;
   ctx.save(); if (au) ctx.globalAlpha = 0.4;
-  uiButton(24, y0 + 120, 152, 30, tr('ordSeq'), () => { SET.musicOrder = 'seq'; saveSettings(); }, { active: SET.musicOrder === 'seq', size: 13, disabled: au });
-  uiButton(184, y0 + 120, 152, 30, tr('ordRand'), () => { SET.musicOrder = 'rand'; saveSettings(); }, { active: SET.musicOrder === 'rand', size: 13, disabled: au });
-  uiRow(y0 + 156, tr('musicEvery'));
+  uiButton(24, y1 + 120, 152, 30, tr('ordSeq'), () => { SET.musicOrder = 'seq'; saveSettings(); }, { active: SET.musicOrder === 'seq', size: 13, disabled: au });
+  uiButton(184, y1 + 120, 152, 30, tr('ordRand'), () => { SET.musicOrder = 'rand'; saveSettings(); }, { active: SET.musicOrder === 'rand', size: 13, disabled: au });
+  uiRow(y1 + 156, tr('musicEvery'));
   const ei = MUSIC_EVERY.indexOf(SET.musicEvery);
-  uiStepper(y0 + 156, everyText(SET.musicEvery), () => { SET.musicEvery = MUSIC_EVERY[ei - 1]; saveSettings(); }, () => { SET.musicEvery = MUSIC_EVERY[ei + 1]; saveSettings(); },
+  uiStepper(y1 + 156, everyText(SET.musicEvery), () => { SET.musicEvery = MUSIC_EVERY[ei - 1]; saveSettings(); }, () => { SET.musicEvery = MUSIC_EVERY[ei + 1]; saveSettings(); },
     !au && ei > 0, !au && ei < MUSIC_EVERY.length - 1, !au);
   ctx.restore();
-  uiLabel(tr('track'), 24, y0 + 204);
-  // picking a track also switches the music on, so you hear what you picked; with auto-switch the highlight follows the playing track
-  TRACK_NAMES.forEach((n, i) => uiButton(24 + (i % 2) * 160, y0 + 216 + Math.floor(i / 2) * 32, 152, 28, tr('trk_' + n),
-    () => { SET.track = n; SET.musicOn = true; saveSettings(); Sound.music.sync(); }, { active: SET.track === n, size: 13 }));
+  uiLabel(tr('track'), 24, y1 + 204);
+  // picking a track also switches the music on, so you hear what you picked; with auto-switch the highlight follows the playing track.
+  // Three to a row, so the page (with the volume row) still ends above BACK.
+  TRACK_NAMES.forEach((n, i) => uiButton(24 + (i % 3) * 106, y1 + 216 + Math.floor(i / 3) * 32, 100, 28, tr('trk_' + n),
+    () => { SET.track = n; SET.musicOn = true; saveSettings(); Sound.music.sync(); }, { active: SET.track === n, size: 12 }));
 }
 function everyText(s) { return s < 60 ? s + (SET.lang === 'ru' ? ' С' : ' S') : (s / 60) + (SET.lang === 'ru' ? ' МИН' : ' MIN'); }
 
@@ -2218,8 +2384,8 @@ function drawDebugTab() {
 }
 const DBG_TITLES = { root: 'debug', cheats: 'dbgCheats', time: 'dbgTime', bot: 'bot', data: 'dbgData', haptic: 'haptic' };
 function drawDebugPages() {
-  const on = DBG.on, y0 = 138, pg = UI.dpage;
-  chunkyText(tr(DBG_TITLES[pg] || 'debug'), W / 2, 114, 28, '#ffffff', '#2a1f3d', 7);
+  const on = DBG.on, y0 = 90, pg = UI.dpage;
+  chunkyText(tr(DBG_TITLES[pg] || 'debug'), W / 2, 62, 28, '#ffffff', '#2a1f3d', 7);
   if (pg === 'cheats') drawDbgCheats(y0, on);
   else if (pg === 'time') drawDbgTime(y0, on);
   else if (pg === 'bot') drawDbgBot(y0, on);
@@ -2282,7 +2448,7 @@ function drawDbgBot(y0, on) {
   const save = () => saveSettings();
   uiSwitchRow(y0, 'bot', '#9be668', tr('bot'), on && DBG.bot, () => { DBG.bot = !DBG.bot; }, { disabled: dim });
   uiChoiceRow(y0 + 60, 'sliders', '#ffb347', tr('botVer'), tr('bot' + v),
-    Array.from({ length: BOT_MAX }, (_, i) => i + 1).map(n => ({ label: botLabel(n), active: v === n, fn: () => { b.ver = n; save(); } })), dim);
+    BOT_LIST.map(n => ({ label: botLabel(n), active: v === n, fn: () => { b.ver = n; save(); } })), dim);
   uiSwitchRow(y0 + 120, 'repeat', '#c58bff', tr('botRestart'), b.restart, () => { b.restart = !b.restart; save(); }, { disabled: dim });
   uiSwitchRow(y0 + 180, 'disk', '#8fd3ff', tr('botSave'), b.save, () => { b.save = !b.save; save(); }, { sub: tr('botSaveSub'), disabled: dim });
   uiSwitchRow(y0 + 240, 'eye', '#ff9ad5', tr('botShow'), b.show, () => { b.show = !b.show; save(); }, { sub: tr('botShowSub'), disabled: dim });
@@ -2342,7 +2508,7 @@ function drawDebugClassic() {
     ti > 0, ti < TIME_SCALES.length - 1, DBG.timeScale !== 1);
   step(5, tr('sky'), tr(SKY_KEYS[si]), () => { DBG.sky--; }, () => { DBG.sky++; }, si > 0, si < SKY_KEYS.length - 1, DBG.sky >= 0);
   sw(6, tr('bot'), DBG.bot, () => { DBG.bot = !DBG.bot; }, on);
-  step(7, tr('bot') + ' ' + tr('botVer'), botLabel(b.ver), () => { b.ver--; saveSettings(); }, () => { b.ver++; saveSettings(); }, b.ver > 1, b.ver < BOT_MAX, true);
+  step(7, tr('bot') + ' ' + tr('botVer'), botLabel(b.ver), () => { b.ver = botStep(b.ver, -1); saveSettings(); }, () => { b.ver = botStep(b.ver, 1); saveSettings(); }, b.ver !== BOT_LIST[0], b.ver !== BOT_LIST[BOT_LIST.length - 1], true);
   sw(8, tr('botRestart'), b.restart, () => { b.restart = !b.restart; saveSettings(); }, on);
   sw(9, tr('botSave'), b.save, () => { b.save = !b.save; saveSettings(); }, on);
   sw(10, tr('botShow'), b.show, () => { b.show = !b.show; saveSettings(); }, on);
@@ -2405,9 +2571,9 @@ function drawPanel() {
   fillFull('rgba(10,8,30,0.94)');     // dark enough that the score underneath does not show through
   if (G.state !== 'menu') drawPauseButton();
   if (UI.tab === 'debug' && !UI.unlocked) UI.tab = 'menu';
-  if (UI.unlocked && UI.tab !== 'pin') {
-    uiButton(24, 54, 152, 34, tr('tabMenu'), () => { UI.tab = 'menu'; }, { active: UI.tab === 'menu', size: 15 });
-    uiButton(184, 54, 152, 34, tr('tabDebug'), () => { UI.tab = 'debug'; UI.dpage = 'root'; }, { active: UI.tab === 'debug', size: 15 });
+  if (UI.unlocked && UI.tab !== 'pin') {            // the switch sits at the bottom, between BACK and the version text
+    uiButton(24, 574, 152, 26, tr('tabMenu'), () => { UI.tab = 'menu'; }, { active: UI.tab === 'menu', size: 13 });
+    uiButton(184, 574, 152, 26, tr('tabDebug'), () => { UI.tab = 'debug'; UI.dpage = 'root'; }, { active: UI.tab === 'debug', size: 13 });
   }
   if (UI.tab === 'pin') drawPinTab(); else if (UI.tab === 'debug') drawDebugTab(); else drawMenuTab();
   uiButton(W / 2 - 95, 520, 190, 48, tr('back'), backTap, { active: true, size: 24 });
@@ -2494,13 +2660,13 @@ function drawRecords() {
   uiButton(W / 2 - 95, 540, 190, 46, tr('back'), () => { if (UI.recDetail) UI.recDetail = null; else UI.records = false; }, { active: true, size: 24 });
 }
 
-// ---- record details: opened by a tap on a row of the list. Everything stored about the run, plus two prototype buttons
-// (debug only for now): GHOST (not built yet) and SHARE (draws a picture of the record and hands it to the share sheet).
+// ---- record details: opened by a tap on a row of the list. Everything stored about the run, plus SHARE (draws a picture
+// of the record and hands it to the share sheet) for everyone and GHOST (not built yet) while debug is on.
 function openRecDetail(m, i) {
   const r = recList(m)[i];
   if (!r) return;
   const d = UI.recDetail = { m, i, r, blob: null, msg: '', msgUntil: 0 };
-  if (DBG.on) { try { renderShareCard(m, i + 1, r, b => { if (UI.recDetail === d) d.blob = b; }); } catch (e) {} }     // drawn now, so SHARE can answer a tap at once (iOS wants the share inside the tap)
+  try { renderShareCard(m, i + 1, r, b => { if (UI.recDetail === d) d.blob = b; }); } catch (e) {}     // drawn now, so SHARE can answer a tap at once (iOS wants the share inside the tap)
 }
 function drawRecDetail() {
   const d = UI.recDetail, r = d.r, m = d.m, col = MODE_COL[m], list = recList(m);
@@ -2530,13 +2696,16 @@ function drawRecDetail() {
     uiRow(y, row[0]);
     chunkyText(row[1], 324, y + 17, 15, '#ffffff', '#2a1f3d', 4, 'right');
   });
-  if (!DBG.on) return;
-  // prototype buttons
+  // SHARE is for everyone. GHOST is a prototype and shows only while debug is on, next to SHARE.
   const say = key => { d.msg = tr(key); d.msgUntil = Date.now() + 2200; };
-  uiButton(24, 442, 152, 38, tr('rdGhost'), () => say('rdGhostSoon'), { size: 17 });
-  uiButton(184, 442, 152, 38, tr('rdShare'), () => shareRecord(d), { size: 17 });
+  if (DBG.on) {
+    uiButton(24, 442, 152, 38, tr('rdGhost'), () => say('rdGhostSoon'), { size: 17 });
+    uiButton(184, 442, 152, 38, tr('rdShare'), () => shareRecord(d), { size: 17 });
+  } else {
+    uiButton(W / 2 - 90, 442, 180, 38, tr('rdShare'), () => shareRecord(d), { size: 17 });
+  }
   if (Date.now() < d.msgUntil) chunkyText(d.msg, W / 2, 498, 13, '#ffffff', '#2a1f3d', 4);
-  else chunkyText(tr('rdProto'), W / 2, 498, 11, '#ffd83d', '#4a2a00', 3);
+  else if (DBG.on) chunkyText(tr('rdProto'), W / 2, 498, 11, '#ffd83d', '#4a2a00', 3);
 }
 // The share picture: 360x480 logical, drawn at 2x on its own canvas with the same helpers (ctx is swapped for the time of the drawing).
 function renderShareCard(m, rank, r, done) {
@@ -2563,7 +2732,7 @@ function drawShareCard(m, rank, r) {
   const medal = medalFor(r.s);
   if (medal) drawMedal(84, 378, medal, 1);
   const x = medal ? 258 : W / 2, al = 'center';
-  chunkyText(tr('rdPlace') + ' #' + rank, x, 356, 22, '#ffffff', '#2a1f3d', 6, al);
+  if (rank > 0) chunkyText(tr('rdPlace') + ' #' + rank, x, 356, 22, '#ffffff', '#2a1f3d', 6, al);      // a run outside the top 10 has no place
   if (r.d) chunkyText(fmtDate(r.d) + ' ' + new Date(r.d).getFullYear(), x, 384, 15, 'rgba(255,255,255,0.85)', '#2a1f3d', 4, al);
   if (isFinite(r.t)) chunkyText(fmtDur(r.t), x, 406, 15, 'rgba(255,255,255,0.85)', '#2a1f3d', 4, al);
   chunkyText('foms7-star.github.io/flappy-skies', W / 2, 464, 12, '#ffe9c4', '#3a2410', 3);
