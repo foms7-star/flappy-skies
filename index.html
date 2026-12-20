@@ -50,21 +50,20 @@ let ctx = canvas.getContext('2d');          // let: the share card is drawn with
 let DPR = 1;
 const safeEl = document.getElementById('safe');   // hidden box padded with the iOS safe-area insets, read to learn where the notch and the home bar are
 const VIEW = { x: 0, y: 0, s: 1 };                  // where the 360x640 frame sits inside the canvas (CSS px) and how many CSS px one logical unit is
-const EXT = { t: 0, b: 0 };                         // extra logical height above and below the frame that the scenery fills on tall screens
+// extra logical height above and below the frame that the scenery fills on tall screens (t, b: up to the screen edge);
+// st: how much of it lies inside the free box on each side, i.e. room that is not under the notch or the home bar and may hold UI
+const EXT = { t: 0, b: 0, st: 0 };
 const LAYOUT = { body: '', inner: '', screen: '', used: '', app: false };   // what resize() measured, shown on the debug data page
 
-const SAFE_EXTRA = 36;                              // CSS px added to every inset the device reports (notch, home bar, rounded corners); was 8, then 20
-// Home screen app (standalone): the system bar on top is opaque and the page starts under it, so the device reports no top inset, and
-// none at the sides in portrait. These floors keep the frame off the very edges there anyway (CSS px, only in standalone and only on a touch screen).
-const SAFE_MIN = { t: 14, r: 14, b: 24, l: 14 };
+// CSS px added to every inset the device reports (notch, home bar, rounded corners). It was 8, went to 20 and 36 by a misunderstanding
+// (the author wanted MORE room for the debug pages, not bigger margins) and is 8 again; the room comes from panelRoom() now.
+const SAFE_EXTRA = 8;
 function safeInsets() {
   if (!safeEl) return { t: 0, r: 0, b: 0, l: 0 };   // a page without the helper box just has no insets
   const cs = getComputedStyle(safeEl);
   // where the device reports no inset (a desktop window, the side without a notch) nothing is added, so a plain window loses no space
   const pad = v => { v = parseFloat(v) || 0; return v > 0 ? v + SAFE_EXTRA : 0; };
-  const sa = { t: pad(cs.paddingTop), r: pad(cs.paddingRight), b: pad(cs.paddingBottom), l: pad(cs.paddingLeft) };
-  if (navigator.standalone === true) for (const k in SAFE_MIN) sa[k] = Math.max(sa[k], SAFE_MIN[k]);
-  return sa;
+  return { t: pad(cs.paddingTop), r: pad(cs.paddingRight), b: pad(cs.paddingBottom), l: pad(cs.paddingLeft) };
 }
 
 function resize() {
@@ -80,11 +79,7 @@ function resize() {
   LAYOUT.body = Math.floor(bb.width) + 'x' + Math.floor(bb.height); LAYOUT.inner = window.innerWidth + 'x' + window.innerHeight;
   LAYOUT.screen = screen.width + 'x' + screen.height; LAYOUT.used = vw + 'x' + vh; LAYOUT.app = standalone;
   const sa = safeInsets();
-  let aw = Math.max(vw - sa.l - sa.r, 1);
-  const ah = Math.max(vh - sa.t - sa.b, 1);   // the free box: inside the notch, the home bar and the rounded corners
-  // A portrait phone must keep the full-screen scenery even when big insets (SAFE_EXTRA) make its free box a hair wider than 9:16:
-  // then the box is narrowed from both sides, so the frame fits its height and the sky and ground still cover the whole screen.
-  if (vw / vh < W / H && aw / ah >= W / H) { const nw = Math.max(Math.floor(ah * W / H) - 1, 1), d = aw - nw; sa.l += d / 2; sa.r += d / 2; aw = nw; }
+  const aw = Math.max(vw - sa.l - sa.r, 1), ah = Math.max(vh - sa.t - sa.b, 1);   // the free box: inside the notch, the home bar and the rounded corners
   const tall = aw / ah < W / H;
   DPR = Math.min(window.devicePixelRatio || 1, 3);
   document.body.classList.toggle('tall', tall);
@@ -93,13 +88,13 @@ function resize() {
     // and the ground below are drawn further (EXT), so nothing is a dark bar and nothing important is under the notch.
     const s = aw / W;
     VIEW.s = s; VIEW.x = sa.l; VIEW.y = sa.t + (ah - H * s) / 2;
-    EXT.t = VIEW.y / s; EXT.b = (vh - VIEW.y - H * s) / s;
+    EXT.t = VIEW.y / s; EXT.b = (vh - VIEW.y - H * s) / s; EXT.st = Math.max(0, (ah - H * s) / 2 / s);
     stage.style.left = '0px'; stage.style.top = '0px'; stage.style.width = vw + 'px'; stage.style.height = vh + 'px';
     canvas.width = Math.round(vw * DPR); canvas.height = Math.round(vh * DPR);
   } else {
     // Wide window (desktop, tablet, landscape): the frame fills the free height and is centred, as before.
     const ch = Math.floor(ah), cw = Math.floor(ah * W / H);
-    VIEW.s = cw / W; VIEW.x = 0; VIEW.y = 0; EXT.t = 0; EXT.b = 0;
+    VIEW.s = cw / W; VIEW.x = 0; VIEW.y = 0; EXT.t = 0; EXT.b = 0; EXT.st = 0;
     stage.style.left = Math.round(sa.l + (aw - cw) / 2) + 'px'; stage.style.top = Math.round(sa.t + (ah - ch) / 2) + 'px';
     stage.style.width = cw + 'px'; stage.style.height = ch + 'px';
     canvas.width = Math.round(cw * DPR); canvas.height = Math.round(ch * DPR);
@@ -754,7 +749,7 @@ blendPalette(0);
 // ---------------------------------------------------------------------------
 // Version, settings, language, difficulty, debug flags
 // ---------------------------------------------------------------------------
-const VERSION = '1.10.0';             // bump on every change to the game
+const VERSION = '1.11.0';            // bump on every change to the game
 // Autopilot versions the menus offer. Internal ids: 1 noob, 2 pro, 3 HACKER (the old "V3": it peeks at the game's own physics for one frame),
 // 5 GOD (shown as V4: the planner). Id 4 is V3.1 HUMAN, hidden for now (its code and records are kept; a saved 4 falls back to 3).
 const BOT_LIST = [1, 2, 3, 5];
@@ -878,6 +873,37 @@ const STR = {
     card_medal: 'МЕДАЛЬ', card_bird: 'ПТИЦА', card_url: 'ССЫЛКА НА САЙТ', bg_night: 'НОЧЬ', bg_sunset: 'ЗАКАТ', bg_day: 'ДЕНЬ'
   }
 };
+// strings of the online part (v1.11.0). ask* are the texts of the system dialogs, so they are not in capitals.
+Object.assign(STR.en, {
+  account: 'ACCOUNT', devices: 'DEVICES', accServer: 'SERVER', accNoAddr: 'NOT SET',
+  accInfo1: 'ONLINE RECORDS AND SYNC NEED A SERVER.', accInfo2: 'TAP SERVER AND TYPE ITS ADDRESS.',
+  accCreate: 'CREATE ACCOUNT', accHaveCode: 'I HAVE A CODE', accNick: 'NICKNAME', accCode: 'RECOVERY CODE', accShowCode: 'TAP TO SHOW',
+  accCopied: 'COPIED', accSaveIt: 'WRITE IT DOWN, IT IS THE ONLY WAY BACK IN', accSync: 'SYNC', accLogout: 'SIGN OUT', accSure: 'TAP AGAIN TO SIGN OUT',
+  accKeep: 'RECORDS STAY ON THIS DEVICE', accNoCode: 'NOT SAVED ON THIS DEVICE',
+  st_ok: 'UP TO DATE', st_busy: 'SYNCING', st_wait: 'WAITING', st_off: 'NO NETWORK', st_err: 'SERVER ERROR', st_revoked: 'SIGNED OUT', st_noaddr: 'NO SERVER', st_noacc: 'NO ACCOUNT',
+  askNick: 'Nickname: up to 16 letters or digits. Leave it empty for a random one.', askCode: 'Recovery code', askAddr: 'Server address, for example https://my-server.example', askDrop: 'Remove the device',
+  errAddr: 'SET THE SERVER ADDRESS FIRST', errBadAddr: 'THIS IS NOT AN ADDRESS', errNet: 'NO NETWORK', errRate: 'TOO MANY TRIES, WAIT A BIT', errServer: 'SERVER NOT ANSWERING',
+  errCode: 'WRONG CODE', errName: 'THIS NAME IS NOT ALLOWED', errGeneric: 'SOMETHING WENT WRONG',
+  devThis: 'THIS DEVICE', devLoading: 'LOADING', devNone: 'NO DEVICES', devErr: 'COULD NOT LOAD', devTap: 'TAP A DEVICE TO REMOVE IT',
+  worldNote: 'SET THE SERVER IN SETTINGS, ACCOUNT', worldCustom: 'NO WORLD TOP FOR CUSTOM MODE', worldEmpty: 'NO RECORDS YET. BE FIRST', worldNoAcc: 'CREATE AN ACCOUNT TO SEE YOURSELF HERE',
+  offlineAge: 'NO NETWORK. LIST FROM {t}', offlineNone: 'NO NETWORK',
+  agoNow: 'JUST NOW', agoMin: '{n} MIN AGO', agoH: '{n} H AGO', agoD: '{n} D AGO'
+});
+Object.assign(STR.ru, {
+  account: 'АККАУНТ', devices: 'УСТРОЙСТВА', accServer: 'СЕРВЕР', accNoAddr: 'НЕ ЗАДАН',
+  accInfo1: 'ДЛЯ ОНЛАЙН-РЕКОРДОВ И СИНХРОНИЗАЦИИ НУЖЕН СЕРВЕР.', accInfo2: 'НАЖМИ «СЕРВЕР» И ВВЕДИ ЕГО АДРЕС.',
+  accCreate: 'СОЗДАТЬ АККАУНТ', accHaveCode: 'У МЕНЯ ЕСТЬ КОД', accNick: 'НИК', accCode: 'КОД ВОССТАНОВЛЕНИЯ', accShowCode: 'НАЖМИ, ЧТОБЫ ПОКАЗАТЬ',
+  accCopied: 'СКОПИРОВАНО', accSaveIt: 'ЗАПИШИ, ЭТО ЕДИНСТВЕННЫЙ ПУТЬ ОБРАТНО', accSync: 'СИНХРОНИЗАЦИЯ', accLogout: 'ВЫЙТИ', accSure: 'НАЖМИ ЕЩЁ РАЗ, ЧТОБЫ ВЫЙТИ',
+  accKeep: 'РЕКОРДЫ ОСТАНУТСЯ НА ЭТОМ УСТРОЙСТВЕ', accNoCode: 'НА ЭТОМ УСТРОЙСТВЕ НЕ СОХРАНЁН',
+  st_ok: 'ВСЁ СИНХРОННО', st_busy: 'СИНХРОНИЗАЦИЯ', st_wait: 'ЖДЁТ ОТПРАВКИ', st_off: 'НЕТ СЕТИ', st_err: 'ОШИБКА СЕРВЕРА', st_revoked: 'ВЫХОД ВЫПОЛНЕН', st_noaddr: 'НЕТ СЕРВЕРА', st_noacc: 'НЕТ АККАУНТА',
+  askNick: 'Ник: до 16 букв или цифр. Пусто = случайный.', askCode: 'Код восстановления', askAddr: 'Адрес сервера, например https://my-server.example', askDrop: 'Убрать устройство',
+  errAddr: 'СНАЧАЛА УКАЖИ АДРЕС СЕРВЕРА', errBadAddr: 'ЭТО НЕ АДРЕС', errNet: 'НЕТ СЕТИ', errRate: 'СЛИШКОМ МНОГО ПОПЫТОК, ПОДОЖДИ', errServer: 'СЕРВЕР НЕ ОТВЕЧАЕТ',
+  errCode: 'КОД НЕ ПОДОШЁЛ', errName: 'ТАКОЙ НИК НЕЛЬЗЯ', errGeneric: 'ЧТО-ТО ПОШЛО НЕ ТАК',
+  devThis: 'ЭТО УСТРОЙСТВО', devLoading: 'ЗАГРУЗКА', devNone: 'НЕТ УСТРОЙСТВ', devErr: 'НЕ УДАЛОСЬ ЗАГРУЗИТЬ', devTap: 'НАЖМИ НА УСТРОЙСТВО, ЧТОБЫ УБРАТЬ',
+  worldNote: 'УКАЖИ СЕРВЕР: НАСТРОЙКИ, АККАУНТ', worldCustom: 'ДЛЯ СВОЕГО РЕЖИМА НЕТ МИРОВОГО ТОПА', worldEmpty: 'ЗАБЕГОВ ЕЩЁ НЕТ. БУДЬ ПЕРВЫМ', worldNoAcc: 'СОЗДАЙ АККАУНТ, ЧТОБЫ УВИДЕТЬ СЕБЯ',
+  offlineAge: 'НЕТ СЕТИ. СПИСОК: {t}', offlineNone: 'НЕТ СЕТИ',
+  agoNow: 'ТОЛЬКО ЧТО', agoMin: '{n} МИН НАЗАД', agoH: '{n} Ч НАЗАД', agoD: '{n} Д НАЗАД'
+});
 const MONTHS = {
   en: ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'],
   ru: ['ЯНВ', 'ФЕВ', 'МАР', 'АПР', 'МАЯ', 'ИЮН', 'ИЮЛ', 'АВГ', 'СЕН', 'ОКТ', 'НОЯ', 'ДЕК']
@@ -939,7 +965,8 @@ const SET = {
   card: { mode: true, place: true, date: true, time: true, pace: false, pct: false, medal: true, bird: true, url: true, bg: 'night' },   // share picture
   dbgClassic: false,                      // debug panel in the old compact list instead of pages
   bot: { ver: 5, restart: true, save: false, show: false },  // autopilot options (only count while debug is on); 5 = V4 GOD
-  skin: { id: 'classic', v: 0 }           // worn bird skin; checked against SKINS when drawn (SKINS is defined further down)
+  skin: { id: 'classic', v: 0 },          // worn bird skin; checked against SKINS when drawn (SKINS is defined further down)
+  server: ''                              // address of the online server typed by hand (v1.11.0); empty = look at server.json, then at API_DEFAULT
 };
 try {
   const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
@@ -974,6 +1001,7 @@ try {
       if (BOT_LIST.indexOf(raw.bot.ver) >= 0) SET.bot.ver = raw.bot.ver; else if (raw.bot.ver === 4) SET.bot.ver = 3;   // a saved V3.1 falls back to V3 while it is hidden
       ['restart', 'save', 'show'].forEach(k => { if (typeof raw.bot[k] === 'boolean') SET.bot[k] = raw.bot[k]; });
     }
+    if (typeof raw.server === 'string') SET.server = cleanAddr(raw.server);
     if (raw.diff === 'custom' || Object.prototype.hasOwnProperty.call(PRESETS, raw.diff)) SET.diff = raw.diff;
     if (raw.custom) for (const k in CUSTOM_RANGES) {
       const v = Number(raw.custom[k]);
@@ -981,7 +1009,23 @@ try {
     }
   }
 } catch (e) {}
-function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(SET)); } catch (e) {} }
+let settingsHook = null;                  // the online part listens here to see which synced settings changed (set once Net exists)
+function saveSettings() {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(SET)); } catch (e) {}
+  if (settingsHook) settingsHook();
+}
+// "my.host:8787", "https://x.ts.net/", "https://x.ts.net/api/v1" -> "https://my.host:8787" (empty when it is not an address)
+function cleanAddr(s) {
+  s = String(s || '').trim();
+  if (!s || s.length > 200 || /\s/.test(s)) return '';          // an address has no spaces (the URL parser would quietly escape them)
+  if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+  s = s.replace(/\/+$/, '').replace(/\/api\/v1$/i, '');
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    return u.origin + u.pathname.replace(/\/+$/, '');
+  } catch (e) { return ''; }
+}
 
 function tr(key) { return (STR[SET.lang] && STR[SET.lang][key]) || STR.en[key] || key; }
 
@@ -1022,6 +1066,7 @@ const UI = {
   unlocked: false, pin: '', pinFails: 0, pinLockUntil: 0, pinShake: 0, pinWrong: false,
   press: null, confirmUntil: 0, records: false, recMode: 'normal', recTab: 'mine',
   recDetail: null,                                    // records: { m: mode, i: place in that list, blob: the share picture once drawn, msgUntil, msg }
+  accShowUntil: 0, accCopiedUntil: 0, logoutUntil: 0,   // account page: how long the code stays open / the COPIED flash / the sign out confirm
   dpage: 'root', resetUntil: 0, botClearUntil: 0       // debug tab: its page ('root' | 'cheats' | 'time' | 'bot' | 'data'), two-tap confirms
 };
 const HOLD_MS = 700;                  // how long the version text has to be held to reach the debug menu
@@ -1278,7 +1323,8 @@ function recList(m) { return botView() ? botTops[SET.bot.ver][m] : tops[m]; }
 // its own stats and, if asked, its own lists.
 function logRun(score) {
   const rec = { s: score, d: Date.now(), t: Math.round(G.runTime * 10) / 10 };
-  G.lastRec = rec; G.lastPlace = 0;       // the game over card reads these (place stays 0 when the run was not saved)
+  if (!DBG.on) { rec.id = newRunId(); rec.k = SET.skin.id; }          // id: how the server (and other devices) tell this run from the rest
+  G.lastRec = rec; G.lastPlace = 0;      // the game over card reads these (place stays 0 when the run was not saved)
   if (DBG.on) {
     if (!G.botRun) return;
     const st = DBG.stats[G.botVer];
@@ -1290,7 +1336,413 @@ function logRun(score) {
   pushRun(tops[SET.diff], rec);
   saveTops(SET.diff);
   G.lastPlace = tops[SET.diff].indexOf(rec) + 1;       // 0 when the run did not make the top 10
+  if (G.lastPlace > 0) Net.addRun(SET.diff, rec);       // only top-10 runs go online: the server keeps a best per player anyway
 }
+
+// ---------------------------------------------------------------------------
+// Online part (v1.11.0): server address, account, run queue, settings sync, world top.
+// Everything here is optional. Without a server address nothing touches the network, and a dead server never blocks
+// the game: the records stay on the device and the queue is sent later.
+// ---------------------------------------------------------------------------
+const API_DEFAULT = '';                       // baked-in server address (empty = none); the typed one and server.json win over it
+const ACC_KEY = 'flappy-skies.account', QUEUE_KEY = 'flappy-skies.queue', SYNC_KEY = 'flappy-skies.sync';
+const ADDR_KEY = 'flappy-skies.addr', WORLD_KEY = 'flappy-skies.world.';
+const ONLINE_MODES = MODES.filter(m => m !== 'custom');
+// settings that follow the player between devices (the haptic test, debug, bot, the screen layout and the address stay local)
+const SYNC_NAMES = ['lang', 'sfxOn', 'sfx', 'musicOn', 'track', 'musicVol', 'musicAuto', 'musicOrder', 'musicEvery', 'goMenuBtn', 'tapRetry', 'card', 'skin'];
+const RUN_ID_RE = /^[A-Za-z0-9_-]{8,40}$/;
+
+function lsGet(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v === null || v === undefined ? d : v; } catch (e) { return d; } }
+function lsSet(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+function plain(o) { return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; }
+function newRunId() {
+  let s = '';
+  try { const a = new Uint8Array(12); crypto.getRandomValues(a); a.forEach(b => { s += (b + 256).toString(16).slice(1); }); }
+  catch (e) { for (let i = 0; i < 24; i++) s += Math.floor(Math.random() * 16).toString(16); }
+  return 'r' + s;
+}
+function hash32(s, h) { for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h.toString(36); }
+// runs from before v1.11.0 have no id: they get one made from their own numbers, so two devices agree on it
+function legacyId(m, r) { const s = m + '|' + r.s + '|' + r.d + '|' + r.t; return 'o' + hash32(s, 0x811c9dc5) + hash32(s, 0x9e3779b1); }
+function validAcc(a) {
+  if (!a || typeof a !== 'object') return null;
+  for (const k of ['id', 'token', 'name', 'deviceId']) if (typeof a[k] !== 'string' || !a[k] || a[k].length > 200) return null;
+  return { id: a.id, token: a.token, name: a.name, code: typeof a.code === 'string' ? a.code.slice(0, 40) : '', deviceId: a.deviceId };
+}
+function validRun(r) {
+  return !!r && typeof r.id === 'string' && RUN_ID_RE.test(r.id) && ONLINE_MODES.indexOf(r.mode) >= 0 &&
+    Number.isInteger(r.score) && r.score >= 0 && isFinite(r.duration) && r.duration > 0;
+}
+function freshSync() { return { since: 0, stamps: {}, last: {}, dirty: {}, revoked: false }; }
+function deviceLabel() {
+  const ua = navigator.userAgent || '';
+  const n = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'Device';
+  let pwa = navigator.standalone === true;
+  try { if (window.matchMedia && matchMedia('(display-mode: standalone)').matches) pwa = true; } catch (e) {}
+  return n + (pwa ? ' PWA' : ' web');
+}
+function apiBase() { return SET.server || Net.found || API_DEFAULT; }
+
+const Net = {
+  acc: validAcc(lsGet(ACC_KEY, null)),
+  queue: [],                  // runs waiting to be sent: { id, mode, score, duration (s), skin, at (ms) }
+  sync: freshSync(),          // since: sync cursor of the server; stamps/last/dirty: which synced settings changed when
+  found: '',                  // address read from server.json
+  busy: false, opBusy: false, // a background step is running / a button action (create, restore...) is running
+  fail: '',                   // '' | 'off' (no network) | 'err' (server answers badly)
+  backoff: 0, nextTry: 0, timer: 0, pullDue: false,
+  world: {}, rank: {},        // world top lists per mode (cache + state), own rank per mode as the server last said
+  msg: '', msgUntil: 0,       // short error text under the buttons of the account page
+  devices: null, devErr: false, devBusy: false
+};
+(function loadNet() {
+  const q = lsGet(QUEUE_KEY, []);
+  if (Array.isArray(q)) Net.queue = q.filter(validRun).slice(0, 500);
+  const s = plain(lsGet(SYNC_KEY, {}));
+  Net.sync = { since: Math.max(0, +s.since || 0), stamps: plain(s.stamps), last: plain(s.last), dirty: plain(s.dirty), revoked: !!s.revoked };
+  Net.found = cleanAddr(plain(lsGet(ADDR_KEY, {})).api);
+})();
+Net.save = function () { lsSet(ACC_KEY, Net.acc); lsSet(QUEUE_KEY, Net.queue); lsSet(SYNC_KEY, Net.sync); };
+function dirtyKeys() { return Object.keys(Net.sync.dirty).filter(k => SYNC_NAMES.indexOf(k) >= 0); }
+
+// one request. Rejects with { kind: 'noaddr' | 'net' | 'auth' | 'rate' | 'server' | 'bad', status, code, retry }
+function api(method, path, body, o) {
+  const base = apiBase();
+  if (!base) return Promise.reject({ kind: 'noaddr' });
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = setTimeout(() => { if (ctl) ctl.abort(); }, 6000);
+  const h = {};
+  if (body !== undefined) h['Content-Type'] = 'application/json';
+  if (Net.acc && !(o && o.noAuth)) h.Authorization = 'Bearer ' + Net.acc.token;
+  let p;
+  try { p = fetch(base + '/api/v1' + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), signal: ctl ? ctl.signal : undefined, cache: 'no-store' }); }
+  catch (e) { clearTimeout(timer); return Promise.reject({ kind: 'net' }); }
+  return p.then(r => {
+    clearTimeout(timer);
+    return r.text().then(t => {
+      let j = null; try { j = t ? JSON.parse(t) : null; } catch (e) {}
+      if (r.ok) return j || {};
+      throw { kind: r.status === 401 ? 'auth' : r.status === 429 ? 'rate' : r.status >= 500 ? 'server' : 'bad', status: r.status, code: j && j.error, retry: +r.headers.get('Retry-After') || 0 };
+    });
+  }, () => { clearTimeout(timer); throw { kind: 'net' }; });
+}
+// the answer to a failed background step: 'drop' = this very item is refused for good, 'retry' = try again later, '' = wait
+Net.bad = function (e) {
+  if (!e || e.kind === 'auth') { Net.revoke(); return ''; }
+  if (e.kind === 'rate') { Net.fail = ''; Net.nextTry = Date.now() + Math.max(5, Math.min(e.retry || 30, 900)) * 1000; return ''; }
+  if (e.kind === 'net' || e.kind === 'server' || e.kind === 'noaddr') {
+    Net.fail = e.kind === 'server' ? 'err' : 'off';
+    Net.backoff = Math.min(600, Net.backoff ? Net.backoff * 2 : 30);
+    Net.nextTry = Date.now() + Net.backoff * 1000;
+    return 'retry';
+  }
+  Net.fail = 'err'; return 'drop';
+};
+Net.ok = function () { Net.fail = ''; Net.backoff = 0; Net.nextTry = 0; };
+// the server says this device is not known any more (removed from another device, or the account is gone)
+Net.revoke = function () {
+  Net.acc = null; Net.queue = []; Net.sync = freshSync(); Net.sync.revoked = true; Net.fail = ''; Net.backoff = 0; Net.nextTry = 0; Net.pullDue = false;
+  Net.world = {}; Net.devices = null; Net.save();
+};
+Net.status = function () {
+  if (!apiBase()) return 'noaddr';
+  if (!Net.acc) return Net.sync.revoked ? 'revoked' : 'noacc';
+  if (Net.busy) return 'busy';
+  if (Net.fail === 'off') return 'off';
+  if (Net.fail === 'err') return 'err';
+  if (Net.queue.length || dirtyKeys().length || Net.pullDue) return 'wait';
+  return 'ok';
+};
+
+// ---- the work loop: runs, then settings, then the pull, one step at a time ----
+Net.kick = function (ms) {
+  if (!Net.acc || !apiBase()) return;
+  clearTimeout(Net.timer);
+  Net.timer = setTimeout(Net.run, Math.max(0, ms || 0));
+};
+Net.run = function () {
+  Net.timer = 0;
+  if (Net.busy || !Net.acc || !apiBase()) return;
+  const wait = Net.nextTry - Date.now();
+  if (wait > 0) { Net.kick(wait + 50); return; }
+  if (Net.queue.length) Net.sendRuns();
+  else if (dirtyKeys().length) Net.sendSettings();
+  else if (Net.pullDue) Net.pullNow();
+};
+// after a failure: try again once the pause is over; after a refusal of one item: go on at once
+function afterStep(verdict) { Net.save(); Net.kick(verdict === 'retry' ? Math.max(0, Net.nextTry - Date.now()) + 100 : 300); }
+
+Net.enqueue = function (mode, rec) {
+  if (!rec.id) rec.id = legacyId(mode, rec);
+  if (Net.queue.some(q => q.id === rec.id)) return;
+  Net.queue.push({ id: rec.id, mode, score: rec.s, duration: rec.t, skin: rec.k || 'classic', at: rec.d || 0 });
+  if (Net.queue.length > 500) Net.queue.shift();
+};
+Net.addRun = function (mode, rec) {
+  if (!Net.acc || ONLINE_MODES.indexOf(mode) < 0 || !(rec.t > 0)) return;
+  Net.enqueue(mode, rec); Net.save(); Net.kick(4000);          // a short wait: a quick retry may bring a better run to send with it
+};
+// every run in the local lists (old ones without a time are skipped: the server can not judge them)
+Net.enqueueAll = function () {
+  for (const m of ONLINE_MODES) { let n = 0; tops[m].forEach(r => { if (r.t > 0) { if (!r.id) { r.id = legacyId(m, r); n++; } Net.enqueue(m, r); } }); if (n) saveTops(m); }
+};
+function wireRun(q) {
+  const o = { runId: q.id, mode: q.mode, score: q.score, duration: q.duration, skin: /^[a-z0-9_]{1,20}$/.test(q.skin) ? q.skin : 'classic', gameVersion: VERSION };
+  if (q.at > 0) o.at = q.at;
+  return o;
+}
+Net.sendRuns = function () {
+  const batch = Net.queue.slice(0, 50), gone = {};
+  batch.forEach(b => { gone[b.id] = 1; });
+  Net.busy = true;
+  api('POST', '/scores/batch', { runs: batch.map(wireRun) }).then(res => {
+    Net.busy = false; Net.ok();
+    Net.queue = Net.queue.filter(q => !gone[q.id]);
+    const best = plain(res && res.best);
+    for (const m in best) { Net.rank[m] = best[m]; if (Net.world[m]) Net.world[m].stale = true; }
+    afterStep('');
+  }, e => {
+    Net.busy = false;
+    const v = Net.bad(e);
+    if (v === 'drop') Net.queue = Net.queue.filter(q => !gone[q.id]);
+    afterStep(v);
+  });
+};
+
+// ---- settings sync: each synced setting carries the time of its last change, the newer one wins ----
+function normSetting(k, v) {
+  switch (k) {
+    case 'lang': return v === 'en' || v === 'ru' ? v : undefined;
+    case 'sfxOn': case 'musicOn': case 'musicAuto': case 'goMenuBtn': case 'tapRetry': return typeof v === 'boolean' ? v : undefined;
+    case 'sfx': return SFX_NAMES.indexOf(v) >= 0 ? v : undefined;
+    case 'track': return TRACK_NAMES.indexOf(v) >= 0 ? v : undefined;
+    case 'musicVol': return Number.isInteger(v) && v >= 10 && v <= 100 && v % 10 === 0 ? v : undefined;
+    case 'musicOrder': return MUSIC_ORDERS.indexOf(v) >= 0 ? v : undefined;
+    case 'musicEvery': return MUSIC_EVERY.indexOf(v) >= 0 ? v : undefined;
+    case 'card': {
+      if (!v || typeof v !== 'object') return undefined;
+      const c = Object.assign({}, SET.card);
+      CARD_KEYS.forEach(x => { if (typeof v[x] === 'boolean') c[x] = v[x]; });
+      if (CARD_BGS.indexOf(v.bg) >= 0) c.bg = v.bg;
+      return c;
+    }
+    case 'skin': return v && typeof v.id === 'string' && /^[a-z0-9_]{1,20}$/.test(v.id) && Number.isInteger(v.v) && v.v >= 0 && v.v < 8 ? { id: v.id, v: v.v } : undefined;
+  }
+  return undefined;
+}
+settingsHook = function () {          // saveSettings() calls this: find what changed since last time
+  if (!Net.acc) return;
+  let any = false;
+  for (const k of SYNC_NAMES) {
+    const j = JSON.stringify(SET[k]);
+    if (Net.sync.last[k] !== j) { Net.sync.last[k] = j; Net.sync.stamps[k] = Date.now(); Net.sync.dirty[k] = 1; any = true; }
+  }
+  if (any) { Net.save(); Net.kick(4000); }
+};
+Net.markAll = function () {           // a new account: this device's settings are the truth
+  SYNC_NAMES.forEach(k => { Net.sync.last[k] = JSON.stringify(SET[k]); Net.sync.stamps[k] = Date.now(); Net.sync.dirty[k] = 1; });
+};
+// takes the server's settings: only keys that are newer than ours and not waiting to be sent
+function applyRemote(map) {
+  let changed = false;
+  for (const k of SYNC_NAMES) {
+    const e = map[k];
+    if (!e || typeof e !== 'object' || !(e.t > (Net.sync.stamps[k] || 0)) || Net.sync.dirty[k]) continue;
+    const v = normSetting(k, e.v);
+    if (v === undefined) continue;
+    SET[k] = v; Net.sync.stamps[k] = e.t; Net.sync.last[k] = JSON.stringify(v); changed = true;
+  }
+  if (changed) {
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(SET)); } catch (e) {}
+    try { Sound.music.sync(); Sound.music.setVol(); } catch (e) {}
+  }
+  return changed;
+}
+Net.sendSettings = function () {
+  const keys = dirtyKeys(), changes = {}, sent = {};
+  keys.forEach(k => { changes[k] = { v: SET[k], t: Net.sync.stamps[k] }; sent[k] = Net.sync.stamps[k]; });
+  Net.busy = true;
+  api('PUT', '/me/settings', { changes }).then(res => {
+    Net.busy = false; Net.ok();
+    keys.forEach(k => { if (Net.sync.stamps[k] === sent[k]) delete Net.sync.dirty[k]; });
+    applyRemote(plain(res && res.settings));
+    afterStep('');
+  }, e => {
+    Net.busy = false;
+    const v = Net.bad(e);
+    if (v === 'drop') keys.forEach(k => { delete Net.sync.dirty[k]; });
+    afterStep(v);
+  });
+};
+
+// ---- the pull: the runs and settings of this account that this device does not have yet ----
+function mergeRuns(runs) {
+  const touched = {};
+  for (const r of runs) {
+    if (!r || r.flagged || ONLINE_MODES.indexOf(r.mode) < 0 || !(r.score > 0) || typeof r.runId !== 'string') continue;
+    const list = tops[r.mode];
+    if (list.some(x => x.id === r.runId)) continue;
+    const twin = list.find(x => !x.id && x.s === r.score && x.d === r.at);      // the same run from before it had an id
+    if (twin) { twin.id = r.runId; touched[r.mode] = 1; continue; }
+    const seed = list.findIndex(x => !x.d && !x.t && !x.id && x.s === r.score);  // a placeholder made from an old record
+    if (seed >= 0) list.splice(seed, 1);
+    pushRun(list, { s: r.score, d: r.at, t: Math.round(r.duration * 10) / 10, id: r.runId, k: typeof r.skin === 'string' ? r.skin : 'classic' });
+    touched[r.mode] = 1;
+  }
+  return touched;
+}
+Net.pullNow = function () {
+  Net.busy = true;
+  api('GET', '/me/sync?since=' + Net.sync.since).then(res => {
+    Net.busy = false; Net.ok();
+    const runs = Array.isArray(res.runs) ? res.runs : [], touched = mergeRuns(runs), sb = plain(res.best);
+    for (const m of ONLINE_MODES) {
+      const v = Math.max(bests[m] || 0, +sb[m] || 0, tops[m][0] ? tops[m][0].s : 0);
+      if (v !== bests[m]) { bests[m] = v; touched[m] = 1; try { localStorage.setItem(bestKey(m), String(v)); } catch (e) {} }
+      if (touched[m]) saveTops(m);
+    }
+    syncBest();
+    if (runs.length) Net.sync.since = Math.max(Net.sync.since, +runs[runs.length - 1].createdAt || 0);
+    if (!res.more) Net.pullDue = false;
+    if (res.player && typeof res.player.name === 'string' && res.player.name && Net.acc) Net.acc.name = res.player.name;
+    const sm = plain(res.settings);
+    applyRemote(sm);
+    SYNC_NAMES.forEach(k => {          // what the server has never heard of is ours to give
+      if (!sm[k] && !Net.sync.dirty[k]) { Net.sync.last[k] = JSON.stringify(SET[k]); Net.sync.stamps[k] = Date.now(); Net.sync.dirty[k] = 1; }
+    });
+    afterStep('');
+  }, e => { Net.busy = false; afterStep(Net.bad(e)); });
+};
+Net.wake = function () {              // the page came back to the front, the network came back, or the game just started
+  if (!Net.acc) return;
+  Net.pullDue = true; Net.kick(800);
+};
+
+// ---- the account: create, restore with the code, rename, devices, sign out ----
+Net.opError = function (e) {
+  const code = e && e.code;
+  Net.msg = !e ? tr('errGeneric') : e.kind === 'noaddr' ? tr('errAddr') : e.kind === 'net' ? tr('errNet') : e.kind === 'rate' ? tr('errRate') : e.kind === 'server' ? tr('errServer') :
+    code === 'bad_addr' ? tr('errBadAddr') : code === 'bad_code' ? tr('errCode') : (code === 'name_rejected' || code === 'bad_name') ? tr('errName') : tr('errGeneric');
+  Net.msgUntil = performance.now() + 6000;
+};
+Net.setAccount = function (res, isNew, code) {
+  const a = validAcc({ id: res.id, token: res.token, name: res.name, code: isNew ? res.code : code, deviceId: res.deviceId });
+  if (!a) { Net.opError(null); return; }
+  Net.acc = a; Net.queue = []; Net.sync = freshSync(); Net.world = {}; Net.devices = null; Net.ok();
+  if (isNew) Net.markAll();
+  Net.pullDue = !isNew;
+  Net.enqueueAll(); Net.save();
+  UI.accShowUntil = performance.now() + 30000;          // the code is shown for a while so it gets written down
+  Net.kick(300);
+};
+Net.create = function () {
+  if (Net.opBusy) return;
+  const nm = window.prompt(tr('askNick'), '');
+  if (nm === null) return;
+  Net.opBusy = true;
+  api('POST', '/players', { name: nm.trim() || undefined, deviceName: deviceLabel() }, { noAuth: true }).then(
+    res => { Net.opBusy = false; Net.setAccount(res, true); },
+    e => { Net.opBusy = false; Net.opError(e); });
+};
+Net.restore = function () {
+  if (Net.opBusy) return;
+  const raw = window.prompt(tr('askCode'), '');
+  if (raw === null) return;
+  const code = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length < 8) { Net.opError({ code: 'bad_code' }); return; }
+  Net.opBusy = true;
+  api('POST', '/players/restore', { code, deviceName: deviceLabel() }, { noAuth: true }).then(
+    res => { Net.opBusy = false; Net.setAccount(res, false, code.replace(/(.{4})(?=.)/g, '$1-')); },
+    e => { Net.opBusy = false; Net.opError(e); });
+};
+Net.rename = function () {
+  if (Net.opBusy || !Net.acc) return;
+  const nm = window.prompt(tr('askNick'), Net.acc.name);
+  if (nm === null || !nm.trim() || nm.trim() === Net.acc.name) return;
+  Net.opBusy = true;
+  api('POST', '/players/rename', { name: nm.trim() }).then(
+    res => { Net.opBusy = false; if (Net.acc && res && res.name) { Net.acc.name = res.name; Net.save(); } for (const m in Net.world) Net.world[m].stale = true; },
+    e => { Net.opBusy = false; if (e && e.kind === 'auth') Net.revoke(); else Net.opError(e); });
+};
+Net.logout = function () {
+  const a = Net.acc;
+  if (!a) return;
+  api('DELETE', '/me/devices/' + a.deviceId).then(() => {}, () => {});       // best effort: this device's token stops working
+  Net.acc = null; Net.queue = []; Net.sync = freshSync(); Net.fail = ''; Net.backoff = 0; Net.nextTry = 0; Net.pullDue = false;
+  Net.world = {}; Net.devices = null; Net.save();                             // the records on this device stay
+};
+Net.loadDevices = function () {
+  if (!Net.acc || Net.devBusy) return;
+  Net.devBusy = true; Net.devErr = false;
+  api('GET', '/me/devices').then(r => { Net.devBusy = false; Net.devices = Array.isArray(r.devices) ? r.devices : []; },
+    e => { Net.devBusy = false; if (e && e.kind === 'auth') Net.revoke(); else Net.devErr = true; });
+};
+Net.dropDevice = function (d) {
+  if (!Net.acc || Net.devBusy || !d || d.current) return;
+  if (!window.confirm(tr('askDrop') + ' ' + d.name + '?')) return;
+  Net.devBusy = true;
+  api('DELETE', '/me/devices/' + d.id).then(() => { Net.devBusy = false; Net.devices = null; Net.loadDevices(); },
+    e => { Net.devBusy = false; if (e && e.kind === 'auth') Net.revoke(); else Net.devErr = true; });
+};
+Net.setServer = function () {
+  const cur = apiBase();
+  const v = window.prompt(tr('askAddr'), SET.server || cur || '');
+  if (v === null) return;
+  const a = cleanAddr(v);
+  if (v.trim() && !a) { Net.opError({ code: 'bad_addr' }); return; }
+  if (a === SET.server) return;
+  SET.server = a; saveSettings();
+  Net.fail = ''; Net.backoff = 0; Net.nextTry = 0; Net.world = {};
+  if (Net.acc) Net.wake();
+};
+// server.json next to the game: {"api": "https://..."} - the address can change without a new build
+Net.discover = function () {
+  if (SET.server || typeof fetch !== 'function' || !/^https?:$/.test(location.protocol)) return;     // not for a file opened from disk
+  fetch('server.json', { cache: 'no-store' }).then(r => r.ok ? r.json() : (r.status === 404 ? {} : null)).then(j => {
+    if (!j || typeof j !== 'object') return;
+    const a = cleanAddr(j.api);
+    if (a !== Net.found) { Net.found = a; lsSet(ADDR_KEY, a ? { api: a, at: Date.now() } : null); Net.world = {}; Net.wake(); }
+  }).catch(() => {});
+};
+
+// ---- the world top: cached per mode, refreshed while the tab is looked at ----
+function worldGet(m) {
+  const w = Net.world[m] || (Net.world[m] = { at: 0, entries: null, you: null, busy: false, manual: false, fail: '', retryAt: 0, stale: false, loaded: false });
+  if (!w.loaded) {
+    w.loaded = true;
+    const c = plain(lsGet(WORLD_KEY + m, null));
+    if (Array.isArray(c.entries)) { w.entries = c.entries; w.you = c.you || null; w.at = +c.at || 0; }
+  }
+  const now = Date.now();
+  if (apiBase() && !w.busy && now >= w.retryAt && (!w.at || w.stale || now - w.at > 60000)) worldFetch(m, w);
+  return w;
+}
+function worldFetch(m, w) {
+  w.busy = true;
+  api('GET', '/leaderboard?mode=' + m + '&limit=10').then(r => {
+    w.busy = false; w.manual = false; w.fail = ''; w.stale = false; w.retryAt = 0;
+    w.entries = (Array.isArray(r.entries) ? r.entries : []).slice(0, 10).map(x => ({ rank: (x.rank | 0) || 0, name: String(x.name || '?').slice(0, 16), s: +x.score || 0, you: !!x.you }));
+    w.you = r.you && r.you.score > 0 ? { rank: (r.you.rank | 0) || 0, s: +r.you.score } : null;
+    w.at = Date.now();
+    lsSet(WORLD_KEY + m, { at: w.at, entries: w.entries, you: w.you });
+  }, e => {
+    w.busy = false; w.manual = false; w.retryAt = Date.now() + 20000;
+    if (e && e.kind === 'auth') { Net.revoke(); return; }
+    w.fail = e && (e.kind === 'net' || e.kind === 'noaddr') ? 'off' : 'err';
+  });
+}
+function agoText(at) {
+  const min = Math.max(0, Math.floor((Date.now() - at) / 60000));
+  if (min < 1) return tr('agoNow');
+  if (min < 60) return tr('agoMin').replace('{n}', min);
+  if (min < 48 * 60) return tr('agoH').replace('{n}', Math.floor(min / 60));
+  return tr('agoD').replace('{n}', Math.floor(min / 1440));
+}
+Net.start = function () {
+  Net.discover();
+  if (Net.acc) Net.wake();
+  window.addEventListener('online', Net.wake);
+};
 
 const G = {
   state: 'menu',      // menu | ready | playing | dying | over
@@ -2141,6 +2593,14 @@ function drawIcon(kind, cx, cy, col) {
     ctx.beginPath(); ctx.arc(0, 0, 10, 0, TAU); ctx.stroke();
     ctx.beginPath(); ctx.ellipse(0, 0, 4.5, 10, 0, 0, TAU); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(10, 0); ctx.stroke();
+  } else if (kind === 'user') {
+    ctx.beginPath(); ctx.arc(0, -4.5, 5, 0, TAU); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 12, 10, Math.PI * 1.17, Math.PI * 1.83); ctx.stroke();
+  } else if (kind === 'cross') {
+    ctx.beginPath(); ctx.moveTo(-6, -6); ctx.lineTo(6, 6); ctx.moveTo(6, -6); ctx.lineTo(-6, 6); ctx.stroke();
+  } else if (kind === 'phone') {
+    roundRect(-6, -10, 12, 20, 3); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-2, 6); ctx.lineTo(2, 6); ctx.stroke();
   } else if (kind === 'bird') {
     ctx.beginPath(); ctx.ellipse(-1, 1, 8.5, 7, 0, 0, TAU); ctx.stroke();               // body
     ctx.beginPath(); ctx.moveTo(7, -1); ctx.lineTo(12, 1); ctx.lineTo(7, 3.5); ctx.closePath(); ctx.fill();   // beak
@@ -2293,7 +2753,7 @@ function openRunPanel() { UI.screen = 'panel'; UI.tab = 'menu'; UI.page = 'root'
 // BACK button of the panel: one step up (pin -> menu, sub page -> root), at the top it closes the panel
 function backTap() {
   if (UI.tab === 'pin') { UI.tab = 'menu'; UI.pin = ''; return; }
-  if (UI.tab === 'menu' && UI.page !== 'root') { UI.page = UI.page === 'move' ? 'mode' : 'root'; return; }   // the motion page hangs off the mode page
+  if (UI.tab === 'menu' && UI.page !== 'root') { UI.page = UI.page === 'move' ? 'mode' : UI.page === 'devices' ? 'account' : 'root'; return; }   // the motion page hangs off the mode page
   if (UI.tab === 'debug' && !SET.dbgClassic && UI.dpage !== 'root') { UI.dpage = 'root'; return; }
   closePanel();
 }
@@ -2336,23 +2796,28 @@ function drawMenuTab() {
   else if (pg === 'sound') drawSoundPage(y0);
   else if (pg === 'music') drawMusicPage(y0);
   else if (pg === 'interface') drawInterfacePage(y0);
+  else if (pg === 'account') drawAccountPage(y0);
+  else if (pg === 'devices') drawDevicesPage(y0);
   else drawRootPage(y0);
 }
 function drawRootPage(y0) {
   const open = p => () => { UI.page = p; };
   const dim = 'rgba(255,255,255,0.55)';
+  // rows are 58 apart (they were 60 before the account row came), so the leave button keeps clear of the debug switch below
   uiNavRow(y0, 'mode', MODE_COL[SET.diff], tr('mode'), tr(SET.diff), MODE_COL[SET.diff], open('mode'));
-  uiNavRow(y0 + 60, 'sound', '#8fd3ff', tr('sound'), SET.sfxOn ? tr('sfx_' + SET.sfx) : tr('off'), SET.sfxOn ? '#ffd83d' : dim, open('sound'));
-  uiNavRow(y0 + 120, 'music', '#ff9ad5', tr('music'), SET.musicOn ? tr('trk_' + SET.track) : tr('off'), SET.musicOn ? '#ffd83d' : dim, open('music'));
-  uiNavRow(y0 + 180, 'sliders', '#ffb347', tr('interface'), '', dim, open('interface'));
+  uiNavRow(y0 + 58, 'sound', '#8fd3ff', tr('sound'), SET.sfxOn ? tr('sfx_' + SET.sfx) : tr('off'), SET.sfxOn ? '#ffd83d' : dim, open('sound'));
+  uiNavRow(y0 + 116, 'music', '#ff9ad5', tr('music'), SET.musicOn ? tr('trk_' + SET.track) : tr('off'), SET.musicOn ? '#ffd83d' : dim, open('music'));
+  uiNavRow(y0 + 174, 'sliders', '#ffb347', tr('interface'), '', dim, open('interface'));
+  const st = Net.status();
+  uiNavRow(y0 + 232, 'user', '#8fd3ff', tr('account'), Net.acc ? Net.acc.name : tr('st_' + st), ST_COL[st] === dim || !Net.acc ? ST_COL[st] : '#ffd83d', open('account'));
   // language is only two choices, so it sits right in the list
-  const ly = y0 + 240;
+  const ly = y0 + 290;
   uiCard(ly, 52);
   drawIcon('globe', 52, ly + 26, '#9be668');
   chunkyText(tr('language'), 80, ly + 27, 17, '#ffffff', '#2a1f3d', 5, 'left');
   uiButton(216, ly + 10, 50, 32, 'EN', () => setLang('en'), { active: SET.lang === 'en', size: 14 });
   uiButton(274, ly + 10, 50, 32, 'RU', () => setLang('ru'), { active: SET.lang === 'ru', size: 14 });
-  if (G.state !== 'menu') drawLeaveButton(y0 + 312);
+  if (G.state !== 'menu') drawLeaveButton(y0 + 350);
 }
 // game over screen and records display
 function drawInterfacePage(y0) {
@@ -2361,6 +2826,95 @@ function drawInterfacePage(y0) {
   uiLabel(tr('recView'), 24, y0 + 134);
   REC_VIEWS.forEach((v, i) => uiRadio(y0 + 148 + i * 44, tr('rv_' + v), SET.recView === v,
     () => { SET.recView = v; saveSettings(); }, { h: 38 }));
+}
+// ---- account page (v1.11.0): server address, nickname, recovery code, sync state, devices, sign out ----
+const ST_COL = { ok: '#9be668', busy: '#6ec1ff', wait: '#ffd83d', off: '#ffb02e', err: '#ff5a4a', revoked: '#ff5a4a', noaddr: 'rgba(255,255,255,0.55)', noacc: 'rgba(255,255,255,0.55)' };
+function copyText(t) {
+  try { if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(t).catch(() => {}); return true; } } catch (e) {}
+  return false;
+}
+// a row with a title on the left and a value on the right (long values shrink); chev: a chevron, the row opens something
+function accRow(y, icon, iconCol, title, value, valueCol, onTap, chev) {
+  uiCard(y, 52);
+  drawIcon(icon, 52, y + 26, iconCol);
+  chunkyText(title, 80, y + 27, 17, '#ffffff', '#2a1f3d', 5, 'left', 120);
+  chunkyText(value, chev ? 300 : 326, y + 27, 13, valueCol, '#2a1f3d', 4, 'right', chev ? 160 : 180);
+  if (chev) drawChevron(321, y + 26, 'rgba(255,255,255,0.6)');
+  UI.hits.push({ x: 24, y, w: 312, h: 52, fn: onTap });
+}
+function accServerRow(y) {
+  const a = apiBase();
+  accRow(y, 'globe', '#6ec1ff', tr('accServer'), a ? a.replace(/^https?:\/\//, '') : tr('accNoAddr'), a ? '#ffd83d' : 'rgba(255,255,255,0.55)', Net.setServer, true);
+}
+function accMsg(y) {
+  if (Net.msg && performance.now() < Net.msgUntil) fitText(Net.msg, W / 2, y, 300, 13, '#ff8a7a', '#4a1008', 4);
+}
+function drawAccountPage(y0) {
+  const now = performance.now(), st = Net.status(), a = Net.acc;
+  accServerRow(y0);
+  if (!apiBase()) {
+    fitText(tr('accInfo1'), W / 2, y0 + 86, 308, 12, 'rgba(255,255,255,0.75)', '#2a1f3d', 3);
+    fitText(tr('accInfo2'), W / 2, y0 + 108, 308, 12, 'rgba(255,255,255,0.75)', '#2a1f3d', 3);
+    accMsg(y0 + 140);
+    return;
+  }
+  if (!a) {
+    if (st === 'revoked') fitText(tr('st_revoked'), W / 2, y0 + 70, 300, 13, '#ffb02e', '#4a2a00', 4);
+    uiButton(24, y0 + 84, 312, 48, tr('accCreate'), Net.create, { active: true, size: 18, disabled: Net.opBusy });
+    uiButton(24, y0 + 144, 312, 44, tr('accHaveCode'), Net.restore, { size: 16, disabled: Net.opBusy });
+    if (Net.opBusy) fitText(tr('connecting') + '.'.repeat(1 + (Math.floor(G.time * 3) % 3)), W / 2, y0 + 214, 300, 13, '#6ec1ff', '#10283f', 4);
+    else accMsg(y0 + 214);
+    return;
+  }
+  accRow(y0 + 58, 'user', '#8fd3ff', tr('accNick'), a.name, '#ffd83d', Net.rename, false);
+  // the recovery code: hidden until tapped, a second tap copies it
+  const y = y0 + 116, shown = now < (UI.accShowUntil || 0), copied = now < (UI.accCopiedUntil || 0);
+  uiCard(y, 52); drawIcon('lock', 52, y + 26, '#ffb347');
+  if (shown && !copied) chunkyText(tr('accSaveIt'), 80, y + 17, 10, '#ffb02e', '#4a2a00', 3, 'left', 236);   // the warning takes the place of the title while the code is open
+  else chunkyText(tr('accCode'), 80, y + 18, 14, '#ffffff', '#2a1f3d', 4, 'left', 230);
+  if (!a.code) chunkyText(tr('accNoCode'), 80, y + 37, 11, 'rgba(255,255,255,0.55)', '#2a1f3d', 3, 'left', 230);
+  else if (copied) chunkyText(tr('accCopied'), 80, y + 37, 15, '#9be668', '#10300a', 4, 'left', 230);
+  else if (shown) chunkyText(a.code, 80, y + 37, 16, '#ffd83d', '#4a2a00', 4, 'left', 235);
+  else chunkyText(tr('accShowCode'), 80, y + 37, 11, 'rgba(255,255,255,0.55)', '#2a1f3d', 3, 'left', 230);
+  UI.hits.push({ x: 24, y, w: 312, h: 52, fn: () => {
+    if (!a.code) return;
+    if (!shown) { UI.accShowUntil = performance.now() + 15000; return; }
+    if (copyText(a.code)) UI.accCopiedUntil = performance.now() + 1500; else window.prompt(tr('accCode'), a.code);
+  } });
+  accRow(y0 + 174, 'pulse', ST_COL[st], tr('accSync'), tr('st_' + st) + (Net.queue.length ? ' (' + Net.queue.length + ')' : ''), ST_COL[st],
+    () => { Net.nextTry = 0; Net.fail = ''; Net.backoff = 0; Net.wake(); }, false);
+  accRow(y0 + 232, 'phone', '#c58bff', tr('devices'), '', 'rgba(255,255,255,0.55)', () => { UI.page = 'devices'; Net.devices = null; Net.devErr = false; Net.loadDevices(); }, true);
+  const sure = now < (UI.logoutUntil || 0);
+  ctx.fillStyle = '#7a1e12'; roundRect(24, y0 + 304, 312, 40, 11); ctx.fill();
+  const g = ctx.createLinearGradient(0, y0 + 300, 0, y0 + 340); g.addColorStop(0, '#ff7a5c'); g.addColorStop(1, '#e0442a');
+  ctx.fillStyle = g; roundRect(24, y0 + 300, 312, 40, 11); ctx.fill();
+  ctx.strokeStyle = '#5a140a'; ctx.lineWidth = 3; ctx.stroke();
+  chunkyText(sure ? tr('accSure') : tr('accLogout'), W / 2, y0 + 321, 16, '#ffffff', '#5a140a', 5, 'center', 290);
+  UI.hits.push({ x: 24, y: y0 + 300, w: 312, h: 40, fn: () => { if (sure) { Net.logout(); UI.logoutUntil = 0; } else UI.logoutUntil = performance.now() + 2500; } });
+  fitText(tr('accKeep'), W / 2, y0 + 360, 300, 10, 'rgba(255,255,255,0.55)', '#2a1f3d', 3);
+  accMsg(y0 + 384);
+}
+function drawDevicesPage(y0) {
+  if (!Net.acc) { UI.page = 'account'; return; }
+  const list = Net.devices;
+  if (!list) {
+    if (Net.devErr) {
+      fitText(tr('devErr'), W / 2, y0 + 30, 300, 15, '#ff8a7a', '#4a1008', 4);
+      uiButton(W / 2 - 70, y0 + 54, 140, 38, tr('retry'), () => { Net.devErr = false; Net.loadDevices(); }, { size: 15 });
+    } else fitText(tr('devLoading') + '.'.repeat(1 + (Math.floor(G.time * 3) % 3)), W / 2, y0 + 30, 300, 15, '#6ec1ff', '#10283f', 4);
+    return;
+  }
+  if (!list.length) fitText(tr('devNone'), W / 2, y0 + 30, 300, 15, 'rgba(255,255,255,0.75)', '#2a1f3d', 4);
+  list.slice(0, 7).forEach((d, i) => {
+    const y = y0 + i * 52, nm = String(d.name || '?');
+    ctx.fillStyle = d.current ? 'rgba(255,216,61,0.14)' : 'rgba(255,255,255,0.1)'; roundRect(24, y, 312, 46, 12); ctx.fill();
+    ctx.strokeStyle = d.current ? '#ffd83d' : 'rgba(255,255,255,0.22)'; ctx.lineWidth = d.current ? 2 : 1.5; ctx.stroke();
+    drawIcon('phone', 50, y + 23, d.current ? '#ffd83d' : '#c58bff');
+    chunkyText(nm, 74, y + 17, 15, '#ffffff', '#2a1f3d', 4, 'left', 150);
+    chunkyText(d.current ? tr('devThis') : agoText(+d.lastSeen || 0), 74, y + 35, 10, d.current ? '#ffd83d' : 'rgba(255,255,255,0.55)', '#2a1f3d', 3, 'left', 150);
+    if (!d.current) { drawIcon('cross', 314, y + 23, 'rgba(255,255,255,0.5)'); UI.hits.push({ x: 24, y, w: 312, h: 46, fn: () => Net.dropDevice(d) }); }
+  });
+  fitText(tr('devTap'), W / 2, y0 + Math.min(7, list.length) * 52 + 14, 308, 10, 'rgba(255,255,255,0.55)', '#2a1f3d', 3);
 }
 // red button that leaves a run for the main menu; the first tap only asks, the second one leaves
 function drawLeaveButton(y) {
@@ -2459,7 +3013,9 @@ function drawDebugPages() {
   else drawDbgRoot(y0, on);
 }
 function drawDbgRoot(y0, on) {
-  const dim = 'rgba(255,255,255,0.55)', go = p => () => { UI.dpage = p; }, S = 54;   // rows 54 apart so that seven of them fit above BACK
+  // rows 54 apart so that seven of them fit above BACK; on a tall phone the panel got 2 * room more height, a third of it goes
+  // into the six gaps (the page itself moved up by room, the switch moved down by room), so the list stays clear of the switch
+  const dim = 'rgba(255,255,255,0.55)', go = p => () => { UI.dpage = p; }, S = 54 + Math.min(8, Math.floor(2 * (UI.room || 0) / 6));
   uiSwitchRow(y0, 'bug', '#ff8a7a', tr('debugMode'), on, () => { DBG.on = !DBG.on; }, { sub: tr(on ? 'noSaveShort' : 'debugFirst') });
   const cheats = ['god', 'hitbox', 'fps'].filter(k => DBG[k]).length;
   uiNavRowD(y0 + S, 'bolt', '#ffd83d', tr('dbgCheats'), cheats ? cheats + ' ' + tr('on') : tr('off'), cheats ? '#ffd83d' : dim, go('cheats'), !on);
@@ -2640,13 +3196,28 @@ function drawPanel() {
   fillFull('rgba(10,8,30,0.94)');     // dark enough that the score underneath does not show through
   if (G.state !== 'menu') drawPauseButton();
   if (UI.tab === 'debug' && !UI.unlocked) UI.tab = 'menu';
+  // On a tall phone the free box is taller than the 640 frame: the page moves up into that room, the switch, BACK and the version
+  // move down into it, so the pages get `room * 2` more height between them (the debug list uses it, see drawDbgRoot).
+  const room = UI.room = panelRoom();
   if (UI.unlocked && UI.tab !== 'pin') {            // the switch is glued to the bottom of the list, right above BACK; pages end by y 486
-    uiButton(24, 490, 152, 28, tr('tabMenu'), () => { UI.tab = 'menu'; }, { active: UI.tab === 'menu', size: 14 });
-    uiButton(184, 490, 152, 28, tr('tabDebug'), () => { UI.tab = 'debug'; UI.dpage = 'root'; }, { active: UI.tab === 'debug', size: 14 });
+    shifted(room, () => {
+      uiButton(24, 490, 152, 28, tr('tabMenu'), () => { UI.tab = 'menu'; }, { active: UI.tab === 'menu', size: 14 });
+      uiButton(184, 490, 152, 28, tr('tabDebug'), () => { UI.tab = 'debug'; UI.dpage = 'root'; }, { active: UI.tab === 'debug', size: 14 });
+    });
   }
-  if (UI.tab === 'pin') drawPinTab(); else if (UI.tab === 'debug') drawDebugTab(); else drawMenuTab();
-  uiButton(W / 2 - 95, 528, 190, 44, tr('back'), backTap, { active: true, size: 24 });
-  drawVersion(function () {});
+  shifted(-room, () => { if (UI.tab === 'pin') drawPinTab(); else if (UI.tab === 'debug') drawDebugTab(); else drawMenuTab(); });
+  shifted(room, () => {
+    uiButton(W / 2 - 95, 528, 190, 44, tr('back'), backTap, { active: true, size: 24 });
+    drawVersion(function () {});
+  });
+}
+// How far the panel may move into the free room above and below the frame (logical px). Capped, and a little is left as a margin.
+function panelRoom() { return Math.max(0, Math.min(34, Math.floor(EXT.st) - 4)); }
+// Draws with fn moved down by dy and moves the hit areas that fn added by the same amount (taps use the same logical coordinates).
+function shifted(dy, fn) {
+  const n = UI.hits.length;
+  ctx.save(); ctx.translate(0, dy); fn(); ctx.restore();
+  for (let i = n; i < UI.hits.length; i++) UI.hits[i].y += dy;
 }
 
 // Used for every tap while the game is paused with the panel open or in the main menu.
@@ -2917,16 +3488,32 @@ function drawMyRecords() {
   }
   if (!list.length) chunkyText(tr('empty'), W / 2, 330, 18, '#ffd83d', '#4a2a00', 5);
 }
-// placeholder for the online list: grey bars with a moving shine, and a card saying it is coming
+// the online list. Debug can still swap in the test list; without a server address a card explains where to set one.
 function drawWorldRecords() {
-  if (DBG.on && DBG.fakeWorld) { drawFakeWorld(); return; }          // debug: test list instead of the placeholder
-  for (let i = 0; i < 8; i++) drawSkelRow(104 + i * 48, 40, i);
-  ctx.fillStyle = 'rgba(10,8,30,0.88)'; roundRect(40, 236, 280, 140, 16); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2; ctx.stroke();
-  drawIcon('lock', W / 2, 270, '#ffd83d');
-  chunkyText(tr('worldTitle'), W / 2, 310, 20, '#ffffff', '#2a1f3d', 5);
-  chunkyText(tr('worldNote'), W / 2, 338, 11, '#ffd83d', '#4a2a00', 3);
-  chunkyText(tr('soon'), W / 2, 358, 13, 'rgba(255,255,255,0.7)', '#2a1f3d', 3);
+  if (DBG.on && DBG.fakeWorld) { drawFakeWorld(); return; }          // debug: test list instead of the real one
+  if (!apiBase()) {
+    for (let i = 0; i < 8; i++) drawSkelRow(104 + i * 48, 40, i);
+    ctx.fillStyle = 'rgba(10,8,30,0.88)'; roundRect(40, 236, 280, 130, 16); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2; ctx.stroke();
+    drawIcon('lock', W / 2, 270, '#ffd83d');
+    chunkyText(tr('worldTitle'), W / 2, 310, 20, '#ffffff', '#2a1f3d', 5);
+    fitText(tr('worldNote'), W / 2, 340, 250, 11, '#ffd83d', '#4a2a00', 3);
+    return;
+  }
+  const m = UI.recMode;
+  if (m === 'custom') { drawWorldList(m, 0, [], null, '', 0, tr('worldCustom')); return; }
+  const w = worldGet(m);
+  // 1 loading (nothing to show yet, or the retry button was pressed), 2 no network, 3 the server answers badly
+  let ws = 0;
+  if (w.busy && (!w.entries || w.manual)) ws = 1;
+  else if (w.fail) ws = w.fail === 'off' ? 2 : 3;
+  else if (!w.entries) ws = 1;
+  let rows = (w.entries || []).map(x => ({ name: x.name, s: x.s, rank: x.rank, me: x.you })), pin = null;
+  // the player's own best sits in the list when it is in the top 10, otherwise it is pinned to the last row
+  if (Net.acc && w.you && !rows.some(r => r.me)) { pin = { name: Net.acc.name, s: w.you.s, rank: w.you.rank, me: true }; rows = rows.slice(0, 9); }
+  const empty = w.entries && !w.entries.length && !ws ? tr('worldEmpty') : '';
+  const retry = () => { w.retryAt = 0; w.fail = ''; w.manual = true; };
+  drawWorldList(m, ws, rows, pin, Net.acc ? '' : tr('worldNoAcc'), w.at, empty, retry);
 }
 
 // ---- skins: themed birds drawn in code; the chosen one is worn by the real bird (SET.skin). ----------
@@ -3135,17 +3722,9 @@ function fakeWorldList(mode) {
   return out;
 }
 function drawFakeWorld() {
-  const cycle = d => () => { UI.recMode = MODES[(MODES.indexOf(UI.recMode) + d + MODES.length) % MODES.length]; };
-  const m = UI.recMode, col = MODE_COL[m];
-  ctx.fillStyle = 'rgba(255,255,255,0.08)'; roundRect(36, 98, 288, 40, 12); ctx.fill();
-  ctx.strokeStyle = col; ctx.lineWidth = 2.5; ctx.stroke();
-  drawArrow(64, 118, -1, col); drawArrow(296, 118, 1, col);
-  UI.hits.push({ x: 36, y: 98, w: 70, h: 40, fn: cycle(-1) }, { x: 254, y: 98, w: 70, h: 40, fn: cycle(1) });
-  chunkyText(tr(m), W / 2, 119, 22, col, '#2a1f3d', 6, 'center', 144);
+  const m = UI.recMode;
   // what the screen would show in each situation: 0 list, 1 connecting, 2 no network (saved list), 3 server not answering
   if (DBG.worldState === 1 && UI.worldRetryAt && performance.now() > UI.worldRetryAt) { DBG.worldState = 0; UI.worldRetryAt = 0; }
-  const ws = DBG.worldState;
-  if (ws) drawWorldBanner(ws); else chunkyText(tr('testData'), W / 2, 147, 10, '#ffd83d', '#4a2a00', 3);
   // the player's own best is slotted in by rank; if it is outside the top 10 it is pinned to the last row
   const mine = (tops[m] && tops[m][0]) ? tops[m][0].s : 0;
   let rows = fakeWorldList(m).slice(0, 10), pin = null;
@@ -3154,13 +3733,38 @@ function drawFakeWorld() {
     if (idx >= 0) { rows.splice(idx, 0, { name: tr('youName'), s: mine, me: true }); rows = rows.slice(0, 10); }
     else { pin = { name: tr('youName'), s: mine, me: true, rank: 11 + Math.round((rows[9].s - mine) * 1.7) }; rows = rows.slice(0, 9); }
   }
-  const max = Math.max(1, rows[0].s), medals = ['gold', 'silver', 'bronze'];
+  drawWorldList(m, DBG.worldState, rows, pin, tr('testData'), 0, '', () => { DBG.worldState = 1; UI.worldRetryAt = performance.now() + 1600; }, true);
+}
+// the list screen, shared by the real list and the debug test list.
+// ws: 0 list, 1 loading, 2 no network, 3 server error. rows: up to 10 of { name, s, rank?, me? }, pin: own row below the top.
+// note: small line when all is well; at: when the shown list was fetched (0 = unknown); msg: a message instead of rows; onRetry: the banner's button.
+function drawWorldList(m, ws, rows, pin, note, at, msg, onRetry, fake) {
+  const cycle = d => () => { UI.recMode = MODES[(MODES.indexOf(UI.recMode) + d + MODES.length) % MODES.length]; };
+  const col = MODE_COL[m];
+  ctx.fillStyle = 'rgba(255,255,255,0.08)'; roundRect(36, 98, 288, 40, 12); ctx.fill();
+  ctx.strokeStyle = col; ctx.lineWidth = 2.5; ctx.stroke();
+  drawArrow(64, 118, -1, col); drawArrow(296, 118, 1, col);
+  UI.hits.push({ x: 36, y: 98, w: 70, h: 40, fn: cycle(-1) }, { x: 254, y: 98, w: 70, h: 40, fn: cycle(1) });
+  chunkyText(tr(m), W / 2, 119, 22, col, '#2a1f3d', 6, 'center', 144);
+  if (ws) drawWorldBanner(ws, at, onRetry, fake); else if (note) fitText(note, W / 2, 147, 300, 10, '#ffd83d', '#4a2a00', 3);
   // with a status banner on top the rows move down and get a little smaller; offline and error show the saved list dimmed
   const top = ws ? 182 : 156, stp = ws ? 35 : 37, rh = ws ? 31 : 33;
-  if (ws === 1) { for (let i = 0; i < 10; i++) drawSkelRow(top + i * stp, rh, i); return; }
+  if (msg) {
+    ctx.fillStyle = 'rgba(255,255,255,0.08)'; roundRect(24, 214, 312, 72, 14); ctx.fill();
+    fitText(msg, W / 2, 250, 288, 15, '#ffffff', '#2a1f3d', 4);
+    return;
+  }
+  if (!rows.length) {
+    ctx.save(); if (ws > 1) ctx.globalAlpha = 0.4;
+    for (let i = 0; i < 10; i++) drawSkelRow(top + i * stp, rh, i);
+    ctx.restore();
+    return;
+  }
+  if (ws === 1 && fake) { for (let i = 0; i < 10; i++) drawSkelRow(top + i * stp, rh, i); return; }
+  const max = Math.max(1, rows[0].s), medals = ['gold', 'silver', 'bronze'], pinAt = Math.min(9, rows.length);
   ctx.save(); if (ws) ctx.globalAlpha = 0.5;
   for (let i = 0; i < 10; i++) {
-    const r = rows[i] || (i === 9 ? pin : null);
+    const r = rows[i] || (i === pinAt ? pin : null);
     if (!r) continue;
     const y = top + i * stp, rank = r.rank || i + 1, by = y + rh / 2;
     ctx.fillStyle = r.me ? rgb(hexToRgb(col), 0.3) : 'rgba(255,255,255,0.1)'; roundRect(24, y, 312, rh, 9); ctx.fill();
@@ -3181,7 +3785,7 @@ function drawFakeWorld() {
   ctx.restore();
 }
 // status strip above the list: spinner while connecting, wifi with a slash offline, "!" when the server does not answer (with a retry)
-function drawWorldBanner(ws) {
+function drawWorldBanner(ws, at, onRetry, fake) {
   const c = ['', '#6ec1ff', '#ffb02e', '#ff5a4a'][ws];
   ctx.fillStyle = rgb(hexToRgb(c), 0.2); roundRect(24, 146, 312, 30, 9); ctx.fill();
   ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.stroke();
@@ -3198,9 +3802,11 @@ function drawWorldBanner(ws) {
   }
   ctx.restore();
   const dots = '.'.repeat(1 + (Math.floor(G.time * 3) % 3));
-  const msg = ws === 1 ? tr('connecting') + dots : ws === 2 ? tr('offlineMsg') : tr('serverMsg');
-  fitText(msg, 62, 162, ws === 3 ? 188 : 266, 12, '#ffffff', '#2a1f3d', 3, 'left');
-  if (ws === 3) uiButton(262, 149, 70, 24, tr('retry'), () => { DBG.worldState = 1; UI.worldRetryAt = performance.now() + 1600; }, { size: 12 });
+  const off = fake ? tr('offlineMsg') : at ? tr('offlineAge').replace('{t}', agoText(at)) : tr('offlineNone');
+  const msg = ws === 1 ? tr('connecting') + dots : ws === 2 ? off : tr('serverMsg');
+  const btn = onRetry && (ws === 3 || (ws === 2 && !fake));
+  fitText(msg, 62, 162, btn ? 188 : 266, 12, '#ffffff', '#2a1f3d', 3, 'left');
+  if (btn) uiButton(262, 149, 70, 24, tr('retry'), onRetry, { size: 12 });
 }
 // one grey placeholder row with a shine sweeping over it (the "loading" look)
 function drawSkelRow(y, h, i) {
@@ -3340,11 +3946,12 @@ function frame(now) {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { if (G.state === 'playing') G.paused = true; Sound.music.stop(); }
-  else { last = performance.now(); acc = 0; Sound.music.sync(); }
+  else { last = performance.now(); acc = 0; Sound.music.sync(); Net.wake(); }
 });
 window.addEventListener('blur', () => { if (G.state === 'playing') G.paused = true; });
 requestAnimationFrame(frame);
-window.__flappy = { G, bird, SET, DBG, UI, bests, tops, VIEW, EXT, resize, get best() { return best; } };   // tiny read-only handle for automated testing
+Net.start();
+window.__flappy = { G, bird, SET, DBG, UI, bests, tops, VIEW, EXT, resize, Net, logRun, apiBase, get best() { return best; } };   // tiny read-only handle for automated testing
 })();
 </script>
 </html>
