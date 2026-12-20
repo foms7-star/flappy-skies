@@ -168,9 +168,10 @@ function chunkyText(txt, x, y, size, fill, stroke, lw, align, maxW) {
 }
 
 // ---------------------------------------------------------------------------
-// Haptics (debug experiment). iPhone Safari has no vibrate(), but flipping an <input type="checkbox" switch> gives a native tick
-// (Safari 17.4 and later). That tick has ONE fixed strength, so "strength" here means how many ticks in a row, `gap` ms apart.
-// Where navigator.vibrate exists (Android) the strength is the length of the buzz instead. Only active while debug mode is on.
+// Haptics (v1.12.0: a normal setting, one strength per action). iPhone Safari has no vibrate(), but flipping an
+// <input type="checkbox" switch> gives a native tick (Safari 17.4 and later). That tick has ONE fixed strength, so "strength" here means
+// how many ticks in a row, HAP_GAP ms apart. Where navigator.vibrate exists (Android) the same pattern is played as short buzzes.
+// Actions: flap, score, die (crash), btn (any button tap), nav (a tap that opens another screen or page); each is off (0) or 1..3.
 // Why v1.8 was silent on the phone, two causes found in the ios-haptics sources and docs:
 //  1. the switch sat in a display:none label, so Safari never rendered it and nothing ticked. It is now one permanent label + switch
 //     pair in <body>, moved off screen (opacity 0), which is how the libraries do it;
@@ -179,8 +180,10 @@ function chunkyText(txt, x, y, size, fill, stroke, lw, align, maxW) {
 //     Ticks asked for with no finger down (the score, the crash) are tried at once and stay silent on iPhone: nothing can be done there.
 // iOS 26.5 and later closed this trick on purpose (per the ios-haptics docs), so there it stays silent whatever we do.
 // ---------------------------------------------------------------------------
+const HAP_GAP = 40;                    // ms between the ticks of one buzz
+const HAP_EVENTS = ['flap', 'score', 'die', 'btn', 'nav'];
 const Haptic = (() => {
-  let timers = [], lab = null, queued = null;
+  let timers = [], lab = null, queued = null, muted = false;
   // what the last ticks saw, shown on the vibration page of the debug panel so a silent phone can be told apart from a refused tick:
   // sent = ticks tried, act = tried while the browser said "user activation active", noAct = tried without it (Safari then stays silent)
   const stat = { sent: 0, act: 0, noAct: 0, err: 0, last: '' };
@@ -221,19 +224,28 @@ const Haptic = (() => {
   window.addEventListener('touchend', () => { down = 0; flush(); }, true);
   window.addEventListener('click', flush, true);
   function fire(power, gap) {
-    if (typeof navigator.vibrate === 'function') { navigator.vibrate(power * 12); return; }
+    gap = gap || HAP_GAP;
+    if (typeof navigator.vibrate === 'function') {            // Android: the same ticks as short buzzes
+      const pat = [];
+      for (let i = 0; i < power; i++) { if (i) pat.push(gap); pat.push(18); }
+      navigator.vibrate(pat); return;
+    }
     // while a finger is down, or when the browser says there is no activation right now, wait for the next lift or click
     const noAct = hasUA() && !navigator.userActivation.isActive;
     if (down > 0 || noAct) { queued = { power, gap, at: performance.now() }; setTimeout(() => { if (queued && performance.now() - queued.at > 900) queued = null; }, 1000); return; }
     play(power, gap);
   }
-  // kind: 'flap' | 'score' | 'die'. Needs debug mode, the haptics switch and that kind switched on; the autopilot never buzzes.
+  // kind: one of HAP_EVENTS. Needs the master switch and that kind not off; the autopilot never buzzes for the game's own events.
   function event(kind) {
-    const h = SET.haptic;
-    if (!DBG.on || !h.on || !h[kind] || DBG.bot) return;
-    fire(h.power, h.gap);
+    const h = SET.haptic, n = h.ev[kind] | 0;
+    if (!h.on || n < 1) return;
+    if (DBG.bot && (kind === 'flap' || kind === 'score' || kind === 'die')) return;
+    fire(n, HAP_GAP);
   }
-  return { fire, event, stat, hasUA };
+  // a control that plays its own sample (a strength button) calls mute() so the tap itself does not replace it with the button tick
+  function mute() { muted = true; }
+  function taken() { const m = muted; muted = false; return m; }
+  return { fire, event, stat, hasUA, mute, taken };
 })();
 
 // ---------------------------------------------------------------------------
@@ -749,7 +761,7 @@ blendPalette(0);
 // ---------------------------------------------------------------------------
 // Version, settings, language, difficulty, debug flags
 // ---------------------------------------------------------------------------
-const VERSION = '1.11.0';            // bump on every change to the game
+const VERSION = '1.12.0';            // bump on every change to the game
 // Autopilot versions the menus offer. Internal ids: 1 noob, 2 pro, 3 HACKER (the old "V3": it peeks at the game's own physics for one frame),
 // 5 GOD (shown as V4: the planner). Id 4 is V3.1 HUMAN, hidden for now (its code and records are kept; a saved 4 falls back to 3).
 const BOT_LIST = [1, 2, 3, 5];
@@ -904,6 +916,27 @@ Object.assign(STR.ru, {
   offlineAge: 'НЕТ СЕТИ. СПИСОК: {t}', offlineNone: 'НЕТ СЕТИ',
   agoNow: 'ТОЛЬКО ЧТО', agoMin: '{n} МИН НАЗАД', agoH: '{n} Ч НАЗАД', agoD: '{n} Д НАЗАД'
 });
+// strings of the haptics page and the debug server page (v1.12.0)
+Object.assign(STR.en, {
+  evFlap: 'FLAP', evFlapSub: 'TAP IN GAME', evScore: 'POINT', evScoreSub: 'PIPE PASSED', evDie: 'CRASH', evDieSub: 'RUN ENDS',
+  evBtn: 'BUTTON', evBtnSub: 'ANY TAP', evNav: 'SCREEN', evNavSub: 'OPEN, BACK', hapNo: 'NO',
+  hapNote1: 'IPHONE ONLY BUZZES WHILE A FINGER IS DOWN:', hapNote2: 'POINT AND CRASH STAY SILENT THERE.',
+  hapEnv: 'RUNS AS {m}, VIBRATE() {v}', hapWeb: 'SAFARI TAB', hapPwa: 'HOME APP', hapYes: 'YES', hapTestN: 'TEST {n}',
+  dbgServer: 'SERVER', srvAddr: 'ADDRESS', srvSrc: 'TAKEN FROM', srvTyped: 'TYPED BY HAND', srvFile: 'SERVER.JSON', srvBuilt: 'BUILT IN', srvNone: 'NOWHERE',
+  srvCheck: 'CHECK CONNECTION', srvClear: 'FORGET TYPED ADDRESS', srvBusy: 'CHECKING', srvOk: 'ANSWERS IN {ms} MS, SERVER {v}', srvDbBad: 'SERVER IS UP, ITS DATABASE IS NOT',
+  srvFail: 'NO ANSWER', srvBad: 'THE ANSWER IS NOT FROM THE SERVER', srvHttps: 'THE GAME IS ON HTTPS: THE ADDRESS MUST BE HTTPS TOO',
+  accInfo2: 'THE ADDRESS IS SET IN DEBUG, SECTION SERVER.'
+});
+Object.assign(STR.ru, {
+  evFlap: 'ВЗМАХ', evFlapSub: 'ТАП В ИГРЕ', evScore: 'ОЧКО', evScoreSub: 'ПРОЛЁТ ТРУБЫ', evDie: 'УДАР', evDieSub: 'КОНЕЦ ЗАБЕГА',
+  evBtn: 'КНОПКА', evBtnSub: 'ЛЮБОЕ НАЖАТИЕ', evNav: 'ПЕРЕХОД', evNavSub: 'ЭКРАН, НАЗАД', hapNo: 'НЕТ',
+  hapNote1: 'НА АЙФОНЕ ВИБРО ТОЛЬКО ПОКА ПАЛЕЦ НА ЭКРАНЕ:', hapNote2: 'ОЧКО И УДАР ТАМ МОЛЧАТ.',
+  hapEnv: 'РАБОТАЕТ КАК {m}, VIBRATE() {v}', hapWeb: 'ВКЛАДКА SAFARI', hapPwa: 'ПРИЛОЖЕНИЕ «ДОМОЙ»', hapYes: 'ЕСТЬ', hapTestN: 'ТЕСТ {n}',
+  dbgServer: 'СЕРВЕР', srvAddr: 'АДРЕС', srvSrc: 'ОТКУДА', srvTyped: 'ВВЕДЁН РУКАМИ', srvFile: 'SERVER.JSON', srvBuilt: 'ЗАШИТ В ИГРУ', srvNone: 'НИОТКУДА',
+  srvCheck: 'ПРОВЕРИТЬ СВЯЗЬ', srvClear: 'ЗАБЫТЬ ВВЕДЁННЫЙ АДРЕС', srvBusy: 'ПРОВЕРЯЮ', srvOk: 'ОТВЕЧАЕТ ЗА {ms} МС, СЕРВЕР {v}', srvDbBad: 'СЕРВЕР ЖИВ, ЕГО БАЗА НЕТ',
+  srvFail: 'НЕТ ОТВЕТА', srvBad: 'ОТВЕТ НЕ ОТ СЕРВЕРА', srvHttps: 'ИГРА ПО HTTPS: АДРЕС ТОЖЕ ДОЛЖЕН БЫТЬ HTTPS',
+  accInfo2: 'АДРЕС ЗАДАЁТСЯ В ОТЛАДКЕ, РАЗДЕЛ «СЕРВЕР».'
+});
 const MONTHS = {
   en: ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'],
   ru: ['ЯНВ', 'ФЕВ', 'МАР', 'АПР', 'МАЯ', 'ИЮН', 'ИЮЛ', 'АВГ', 'СЕН', 'ОКТ', 'НОЯ', 'ДЕК']
@@ -957,7 +990,9 @@ const SET = {
   musicVol: 70,                           // percent of the full music volume, 10..100 in steps of 10 (70 = a bit quieter than before)
   musicAuto: false,                       // rotate the tracks by itself
   musicOrder: 'seq', musicEvery: 60,      // ...in list order or at random, and after this many seconds
-  haptic: { on: false, power: 2, gap: 40, flap: true, score: true, die: true },   // debug experiment: ticks (power = ticks in a row, gap in ms)
+  // haptics (since v1.12.0 a normal setting, saved per device, not synced): ev = ticks in a row per action, 0 = off. The wing flap is off
+  // by default; the others differ on purpose: a light tick for a point and a button, two for a new screen, a strong one for a crash.
+  haptic: { on: true, ev: { flap: 0, score: 1, die: 3, btn: 1, nav: 2 } },
   goMenuBtn: true,                        // second button (MENU) on the game over screen
   tapRetry: true,                         // a tap below the game over card starts a new run
   defaultsV: 4,                          // bumped when defaults change on purpose (v2: MENU button and tap-to-retry on; v3: waltz on; v4: wood sounds, autopilot V4)
@@ -980,11 +1015,9 @@ try {
     if (MUSIC_ORDERS.indexOf(raw.musicOrder) >= 0) SET.musicOrder = raw.musicOrder;
     else if (raw.musicRandom === true) SET.musicOrder = 'rand';                  // the old "random" track entry became an order choice
     if (MUSIC_EVERY.indexOf(raw.musicEvery) >= 0) SET.musicEvery = raw.musicEvery;
-    if (raw.haptic) {
-      const h = raw.haptic;
-      ['on', 'flap', 'score', 'die'].forEach(k => { if (typeof h[k] === 'boolean') SET.haptic[k] = h[k]; });
-      if ((h.power | 0) === h.power && h.power >= 1 && h.power <= 5) SET.haptic.power = h.power;
-      if ((h.gap | 0) === h.gap && h.gap >= 20 && h.gap <= 120) SET.haptic.gap = h.gap;
+    if (raw.haptic && raw.haptic.ev && typeof raw.haptic.ev === 'object') {            // the older debug experiment had another shape and is dropped
+      if (typeof raw.haptic.on === 'boolean') SET.haptic.on = raw.haptic.on;
+      HAP_EVENTS.forEach(k => { const v = raw.haptic.ev[k]; if ((v | 0) === v && v >= 0 && v <= 5) SET.haptic.ev[k] = v; });
     }
     if ((raw.musicVol | 0) === raw.musicVol && raw.musicVol >= 10 && raw.musicVol <= 100 && raw.musicVol % 10 === 0) SET.musicVol = raw.musicVol;
     // one-time switches to new defaults (each only when the saved settings are older than that step), then they are his again
@@ -1695,6 +1728,28 @@ Net.setServer = function () {
   Net.fail = ''; Net.backoff = 0; Net.nextTry = 0; Net.world = {};
   if (Net.acc) Net.wake();
 };
+// forgets the typed address: the one from server.json (or the built-in one) takes over again
+Net.clearServer = function () {
+  if (!SET.server) return;
+  SET.server = ''; saveSettings();
+  Net.fail = ''; Net.backoff = 0; Net.nextTry = 0; Net.world = {}; Net.ping.res = null;
+  Net.discover();
+  if (Net.acc) Net.wake();
+};
+// debug connection test: GET /health without the account token. res: null | { busy } | { ok, ms, v, dbOk } | { err: string key }
+Net.ping = function () {
+  const base = apiBase();
+  if (!base) { Net.ping.res = { err: 'errAddr' }; return; }
+  if (location.protocol === 'https:' && /^http:/.test(base)) { Net.ping.res = { err: 'srvHttps' }; return; }   // the browser would block it anyway
+  const t0 = performance.now(), mine = Net.ping.res = { busy: true };
+  api('GET', '/health', undefined, { noAuth: true }).then(r => {
+    if (Net.ping.res !== mine) return;
+    Net.ping.res = r && r.ok === true ? { ok: true, ms: Math.round(performance.now() - t0), v: String(r.version || '?').slice(0, 12), dbOk: r.dbOk !== false } : { err: 'srvBad' };
+  }, e => { if (Net.ping.res === mine) Net.ping.res = { err: e && e.kind === 'server' ? 'errServer' : 'srvFail' }; });
+};
+Net.ping.res = null;
+// which of the three places the address comes from
+Net.addrSource = function () { return SET.server ? 'srvTyped' : Net.found ? 'srvFile' : API_DEFAULT ? 'srvBuilt' : 'srvNone'; };
 // server.json next to the game: {"api": "https://..."} - the address can change without a new build
 Net.discover = function () {
   if (SET.server || typeof fetch !== 'function' || !/^https?:$/.test(location.protocol)) return;     // not for a file opened from disk
@@ -2796,6 +2851,7 @@ function drawMenuTab() {
   else if (pg === 'sound') drawSoundPage(y0);
   else if (pg === 'music') drawMusicPage(y0);
   else if (pg === 'interface') drawInterfacePage(y0);
+  else if (pg === 'haptic') drawHapticPage(y0);
   else if (pg === 'account') drawAccountPage(y0);
   else if (pg === 'devices') drawDevicesPage(y0);
   else drawRootPage(y0);
@@ -2803,21 +2859,28 @@ function drawMenuTab() {
 function drawRootPage(y0) {
   const open = p => () => { UI.page = p; };
   const dim = 'rgba(255,255,255,0.55)';
-  // rows are 58 apart (they were 60 before the account row came), so the leave button keeps clear of the debug switch below
+  // six rows, 58 apart; the language moved into the interface page (v1.12.0) to make room for haptics
   uiNavRow(y0, 'mode', MODE_COL[SET.diff], tr('mode'), tr(SET.diff), MODE_COL[SET.diff], open('mode'));
   uiNavRow(y0 + 58, 'sound', '#8fd3ff', tr('sound'), SET.sfxOn ? tr('sfx_' + SET.sfx) : tr('off'), SET.sfxOn ? '#ffd83d' : dim, open('sound'));
   uiNavRow(y0 + 116, 'music', '#ff9ad5', tr('music'), SET.musicOn ? tr('trk_' + SET.track) : tr('off'), SET.musicOn ? '#ffd83d' : dim, open('music'));
-  uiNavRow(y0 + 174, 'sliders', '#ffb347', tr('interface'), '', dim, open('interface'));
+  uiNavRow(y0 + 174, 'pulse', '#ff9ad5', tr('haptic'), SET.haptic.on ? tr('on') : tr('off'), SET.haptic.on ? '#ffd83d' : dim, open('haptic'));
+  uiNavRow(y0 + 232, 'sliders', '#ffb347', tr('interface'), '', dim, open('interface'));
   const st = Net.status();
-  uiNavRow(y0 + 232, 'user', '#8fd3ff', tr('account'), Net.acc ? Net.acc.name : tr('st_' + st), ST_COL[st] === dim || !Net.acc ? ST_COL[st] : '#ffd83d', open('account'));
-  // language is only two choices, so it sits right in the list
-  const ly = y0 + 290;
-  uiCard(ly, 52);
-  drawIcon('globe', 52, ly + 26, '#9be668');
-  chunkyText(tr('language'), 80, ly + 27, 17, '#ffffff', '#2a1f3d', 5, 'left');
-  uiButton(216, ly + 10, 50, 32, 'EN', () => setLang('en'), { active: SET.lang === 'en', size: 14 });
-  uiButton(274, ly + 10, 50, 32, 'RU', () => setLang('ru'), { active: SET.lang === 'ru', size: 14 });
+  uiNavRow(y0 + 290, 'user', '#8fd3ff', tr('account'), Net.acc ? Net.acc.name : tr('st_' + st), ST_COL[st] === dim || !Net.acc ? ST_COL[st] : '#ffd83d', open('account'));
   if (G.state !== 'menu') drawLeaveButton(y0 + 350);
+}
+// haptics page: one strength per action, 0 = off, 1..3 = that many ticks in a row (an iPhone has one fixed tick, so more ticks = stronger)
+function drawHapticPage(y0) {
+  const h = SET.haptic;
+  uiSwitchRow(y0, 'pulse', '#ff9ad5', tr('haptic'), h.on, () => { h.on = !h.on; saveSettings(); if (h.on) Haptic.fire(1); Haptic.mute(); });
+  [['evFlap', 'flap', 'tap', '#ffb347'], ['evScore', 'score', 'bird', '#ffd83d'], ['evDie', 'die', 'del', '#ff8a7a'], ['evBtn', 'btn', 'sliders', '#8fd3ff'], ['evNav', 'nav', 'menu', '#c58bff']].forEach(([key, ev, icon, col], i) => {
+    const opts = [0, 1, 2, 3];
+    uiChoiceRow(y0 + 58 + i * 58, icon, col, tr(key), tr(key + 'Sub'),
+      opts.map(n => ({ label: n ? String(n) : tr('hapNo'), active: h.ev[ev] === n,
+        fn: () => { h.ev[ev] = n; saveSettings(); if (n && h.on) Haptic.fire(n); Haptic.mute(); } })), !h.on);
+  });
+  fitText(tr('hapNote1'), W / 2, y0 + 58 + 5 * 58 + 12, 316, 10, 'rgba(255,255,255,0.6)', '#2a1f3d', 3);
+  fitText(tr('hapNote2'), W / 2, y0 + 58 + 5 * 58 + 28, 316, 10, 'rgba(255,255,255,0.6)', '#2a1f3d', 3);
 }
 // game over screen and records display
 function drawInterfacePage(y0) {
@@ -2826,8 +2889,15 @@ function drawInterfacePage(y0) {
   uiLabel(tr('recView'), 24, y0 + 134);
   REC_VIEWS.forEach((v, i) => uiRadio(y0 + 148 + i * 44, tr('rv_' + v), SET.recView === v,
     () => { SET.recView = v; saveSettings(); }, { h: 38 }));
+  // language is only two choices, so it is a card with two buttons (it lived in the root list before v1.12.0)
+  const ly = y0 + 290;
+  uiCard(ly, 52);
+  drawIcon('globe', 52, ly + 26, '#9be668');
+  chunkyText(tr('language'), 80, ly + 27, 17, '#ffffff', '#2a1f3d', 5, 'left');
+  uiButton(216, ly + 10, 50, 32, 'EN', () => setLang('en'), { active: SET.lang === 'en', size: 14 });
+  uiButton(274, ly + 10, 50, 32, 'RU', () => setLang('ru'), { active: SET.lang === 'ru', size: 14 });
 }
-// ---- account page (v1.11.0): server address, nickname, recovery code, sync state, devices, sign out ----
+// ---- account page (v1.11.0; the server address moved to debug in v1.12.0): nickname, recovery code, sync state, devices, sign out ----
 const ST_COL = { ok: '#9be668', busy: '#6ec1ff', wait: '#ffd83d', off: '#ffb02e', err: '#ff5a4a', revoked: '#ff5a4a', noaddr: 'rgba(255,255,255,0.55)', noacc: 'rgba(255,255,255,0.55)' };
 function copyText(t) {
   try { if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(t).catch(() => {}); return true; } } catch (e) {}
@@ -2842,33 +2912,29 @@ function accRow(y, icon, iconCol, title, value, valueCol, onTap, chev) {
   if (chev) drawChevron(321, y + 26, 'rgba(255,255,255,0.6)');
   UI.hits.push({ x: 24, y, w: 312, h: 52, fn: onTap });
 }
-function accServerRow(y) {
-  const a = apiBase();
-  accRow(y, 'globe', '#6ec1ff', tr('accServer'), a ? a.replace(/^https?:\/\//, '') : tr('accNoAddr'), a ? '#ffd83d' : 'rgba(255,255,255,0.55)', Net.setServer, true);
-}
 function accMsg(y) {
   if (Net.msg && performance.now() < Net.msgUntil) fitText(Net.msg, W / 2, y, 300, 13, '#ff8a7a', '#4a1008', 4);
 }
 function drawAccountPage(y0) {
   const now = performance.now(), st = Net.status(), a = Net.acc;
-  accServerRow(y0);
+  // the server address lives in debug (since v1.12.0), so this page starts straight with the account
   if (!apiBase()) {
-    fitText(tr('accInfo1'), W / 2, y0 + 86, 308, 12, 'rgba(255,255,255,0.75)', '#2a1f3d', 3);
-    fitText(tr('accInfo2'), W / 2, y0 + 108, 308, 12, 'rgba(255,255,255,0.75)', '#2a1f3d', 3);
-    accMsg(y0 + 140);
+    fitText(tr('accInfo1'), W / 2, y0 + 30, 308, 13, 'rgba(255,255,255,0.8)', '#2a1f3d', 3);
+    fitText(tr('accInfo2'), W / 2, y0 + 54, 308, 13, 'rgba(255,255,255,0.8)', '#2a1f3d', 3);
+    accMsg(y0 + 90);
     return;
   }
   if (!a) {
-    if (st === 'revoked') fitText(tr('st_revoked'), W / 2, y0 + 70, 300, 13, '#ffb02e', '#4a2a00', 4);
-    uiButton(24, y0 + 84, 312, 48, tr('accCreate'), Net.create, { active: true, size: 18, disabled: Net.opBusy });
-    uiButton(24, y0 + 144, 312, 44, tr('accHaveCode'), Net.restore, { size: 16, disabled: Net.opBusy });
-    if (Net.opBusy) fitText(tr('connecting') + '.'.repeat(1 + (Math.floor(G.time * 3) % 3)), W / 2, y0 + 214, 300, 13, '#6ec1ff', '#10283f', 4);
-    else accMsg(y0 + 214);
+    if (st === 'revoked') fitText(tr('st_revoked'), W / 2, y0 + 14, 300, 13, '#ffb02e', '#4a2a00', 4);
+    uiButton(24, y0 + 30, 312, 48, tr('accCreate'), Net.create, { active: true, size: 18, disabled: Net.opBusy });
+    uiButton(24, y0 + 90, 312, 44, tr('accHaveCode'), Net.restore, { size: 16, disabled: Net.opBusy });
+    if (Net.opBusy) fitText(tr('connecting') + '.'.repeat(1 + (Math.floor(G.time * 3) % 3)), W / 2, y0 + 160, 300, 13, '#6ec1ff', '#10283f', 4);
+    else accMsg(y0 + 160);
     return;
   }
-  accRow(y0 + 58, 'user', '#8fd3ff', tr('accNick'), a.name, '#ffd83d', Net.rename, false);
+  accRow(y0, 'user', '#8fd3ff', tr('accNick'), a.name, '#ffd83d', Net.rename, false);
   // the recovery code: hidden until tapped, a second tap copies it
-  const y = y0 + 116, shown = now < (UI.accShowUntil || 0), copied = now < (UI.accCopiedUntil || 0);
+  const y = y0 + 58, shown = now < (UI.accShowUntil || 0), copied = now < (UI.accCopiedUntil || 0);
   uiCard(y, 52); drawIcon('lock', 52, y + 26, '#ffb347');
   if (shown && !copied) chunkyText(tr('accSaveIt'), 80, y + 17, 10, '#ffb02e', '#4a2a00', 3, 'left', 236);   // the warning takes the place of the title while the code is open
   else chunkyText(tr('accCode'), 80, y + 18, 14, '#ffffff', '#2a1f3d', 4, 'left', 230);
@@ -2881,18 +2947,18 @@ function drawAccountPage(y0) {
     if (!shown) { UI.accShowUntil = performance.now() + 15000; return; }
     if (copyText(a.code)) UI.accCopiedUntil = performance.now() + 1500; else window.prompt(tr('accCode'), a.code);
   } });
-  accRow(y0 + 174, 'pulse', ST_COL[st], tr('accSync'), tr('st_' + st) + (Net.queue.length ? ' (' + Net.queue.length + ')' : ''), ST_COL[st],
+  accRow(y0 + 116, 'pulse', ST_COL[st], tr('accSync'), tr('st_' + st) + (Net.queue.length ? ' (' + Net.queue.length + ')' : ''), ST_COL[st],
     () => { Net.nextTry = 0; Net.fail = ''; Net.backoff = 0; Net.wake(); }, false);
-  accRow(y0 + 232, 'phone', '#c58bff', tr('devices'), '', 'rgba(255,255,255,0.55)', () => { UI.page = 'devices'; Net.devices = null; Net.devErr = false; Net.loadDevices(); }, true);
-  const sure = now < (UI.logoutUntil || 0);
-  ctx.fillStyle = '#7a1e12'; roundRect(24, y0 + 304, 312, 40, 11); ctx.fill();
-  const g = ctx.createLinearGradient(0, y0 + 300, 0, y0 + 340); g.addColorStop(0, '#ff7a5c'); g.addColorStop(1, '#e0442a');
-  ctx.fillStyle = g; roundRect(24, y0 + 300, 312, 40, 11); ctx.fill();
+  accRow(y0 + 174, 'phone', '#c58bff', tr('devices'), '', 'rgba(255,255,255,0.55)', () => { UI.page = 'devices'; Net.devices = null; Net.devErr = false; Net.loadDevices(); }, true);
+  const sure = now < (UI.logoutUntil || 0), ly = y0 + 248;
+  ctx.fillStyle = '#7a1e12'; roundRect(24, ly + 4, 312, 40, 11); ctx.fill();
+  const g = ctx.createLinearGradient(0, ly, 0, ly + 40); g.addColorStop(0, '#ff7a5c'); g.addColorStop(1, '#e0442a');
+  ctx.fillStyle = g; roundRect(24, ly, 312, 40, 11); ctx.fill();
   ctx.strokeStyle = '#5a140a'; ctx.lineWidth = 3; ctx.stroke();
-  chunkyText(sure ? tr('accSure') : tr('accLogout'), W / 2, y0 + 321, 16, '#ffffff', '#5a140a', 5, 'center', 290);
-  UI.hits.push({ x: 24, y: y0 + 300, w: 312, h: 40, fn: () => { if (sure) { Net.logout(); UI.logoutUntil = 0; } else UI.logoutUntil = performance.now() + 2500; } });
-  fitText(tr('accKeep'), W / 2, y0 + 360, 300, 10, 'rgba(255,255,255,0.55)', '#2a1f3d', 3);
-  accMsg(y0 + 384);
+  chunkyText(sure ? tr('accSure') : tr('accLogout'), W / 2, ly + 21, 16, '#ffffff', '#5a140a', 5, 'center', 290);
+  UI.hits.push({ x: 24, y: ly, w: 312, h: 40, fn: () => { if (sure) { Net.logout(); UI.logoutUntil = 0; } else UI.logoutUntil = performance.now() + 2500; } });
+  fitText(tr('accKeep'), W / 2, ly + 60, 300, 10, 'rgba(255,255,255,0.55)', '#2a1f3d', 3);
+  accMsg(ly + 84);
 }
 function drawDevicesPage(y0) {
   if (!Net.acc) { UI.page = 'account'; return; }
@@ -3001,7 +3067,7 @@ function everyText(s) { return s < 60 ? s + (SET.lang === 'ru' ? ' С' : ' S') :
 function drawDebugTab() {
   if (SET.dbgClassic) drawDebugClassic(); else drawDebugPages();
 }
-const DBG_TITLES = { root: 'debug', cheats: 'dbgCheats', time: 'dbgTime', bot: 'bot', data: 'dbgData', haptic: 'haptic' };
+const DBG_TITLES = { root: 'debug', cheats: 'dbgCheats', time: 'dbgTime', bot: 'bot', data: 'dbgData', haptic: 'haptic', server: 'dbgServer' };
 function drawDebugPages() {
   const on = DBG.on, y0 = 90, pg = UI.dpage;
   chunkyText(tr(DBG_TITLES[pg] || 'debug'), W / 2, 62, 28, '#ffffff', '#2a1f3d', 7);
@@ -3010,12 +3076,13 @@ function drawDebugPages() {
   else if (pg === 'bot') drawDbgBot(y0, on);
   else if (pg === 'data') drawDbgData(y0, on);
   else if (pg === 'haptic') drawDbgHaptic(y0, on);
+  else if (pg === 'server') drawDbgServer(y0);
   else drawDbgRoot(y0, on);
 }
 function drawDbgRoot(y0, on) {
-  // rows 54 apart so that seven of them fit above BACK; on a tall phone the panel got 2 * room more height, a third of it goes
+  // rows 54 apart so that seven of them fit above BACK (the classic view switch moved to the cheats page to make room for the server); on a tall phone the panel got 2 * room more height, a third of it goes
   // into the six gaps (the page itself moved up by room, the switch moved down by room), so the list stays clear of the switch
-  const dim = 'rgba(255,255,255,0.55)', go = p => () => { UI.dpage = p; }, S = 54 + Math.min(8, Math.floor(2 * (UI.room || 0) / 6));
+  const dim = 'rgba(255,255,255,0.55)', go = p => () => { UI.dpage = p; }, S = 54 + Math.min(4, Math.floor(2 * (UI.room || 0) / 6));       // at most 58, the pitch of the settings list
   uiSwitchRow(y0, 'bug', '#ff8a7a', tr('debugMode'), on, () => { DBG.on = !DBG.on; }, { sub: tr(on ? 'noSaveShort' : 'debugFirst') });
   const cheats = ['god', 'hitbox', 'fps'].filter(k => DBG[k]).length;
   uiNavRowD(y0 + S, 'bolt', '#ffd83d', tr('dbgCheats'), cheats ? cheats + ' ' + tr('on') : tr('off'), cheats ? '#ffd83d' : dim, go('cheats'), !on);
@@ -3023,25 +3090,38 @@ function drawDbgRoot(y0, on) {
   uiNavRowD(y0 + 2 * S, 'clock', '#8fd3ff', tr('dbgTime'), ts ? DBG.timeScale + 'x' : sk ? tr(SKY_KEYS[DBG.sky + 1]) : '', '#ffd83d', go('time'), !on);
   uiNavRowD(y0 + 3 * S, 'bot', '#9be668', tr('bot'), DBG.bot ? botLabel(SET.bot.ver) : tr('off'), DBG.bot ? '#ffd83d' : dim, go('bot'), !on);
   uiNavRowD(y0 + 4 * S, 'disk', '#c58bff', tr('dbgData'), '', dim, go('data'), !on);
-  uiNavRowD(y0 + 5 * S, 'pulse', '#ff9ad5', tr('haptic'), SET.haptic.on ? tr('on') + ' ' + SET.haptic.power : tr('off'), SET.haptic.on ? '#ffd83d' : dim, go('haptic'), !on);
-  uiSwitchRow(y0 + 6 * S, 'sliders', '#ffb347', tr('classicView'), SET.dbgClassic, () => { SET.dbgClassic = true; saveSettings(); }, { sub: tr('classicSub') });
+  uiNavRow(y0 + 5 * S, 'pulse', '#ff9ad5', tr('haptic'), '', dim, go('haptic'));      // a tester, needs no debug mode
+  // the server page works with debug mode off: setting the address must not stop the records from being saved
+  uiNavRow(y0 + 6 * S, 'globe', '#6ec1ff', tr('dbgServer'), Net.ping.res && Net.ping.res.ok ? tr('on') : apiBase() ? '' : tr('accNoAddr'), '#ffd83d', go('server'));
 }
-// haptics experiment: strength is the number of ticks in a row, because an iPhone gives one fixed tick
+// haptics tester: the settings live on the normal page, here are the buttons that fire a buzz no matter what is switched off, and what the buzz saw
 function drawDbgHaptic(y0, on) {
-  const h = SET.haptic, S = 54, save = () => saveSettings();
-  uiSwitchRow(y0, 'pulse', '#ff9ad5', tr('haptic'), on && h.on, () => { h.on = !h.on; save(); }, { sub: tr('hapSub'), disabled: !on });
-  uiStepRow(y0 + S, 'bolt', '#ffd83d', tr('hapPower'), String(h.power), () => { h.power--; save(); Haptic.fire(h.power, h.gap); }, () => { h.power++; save(); Haptic.fire(h.power, h.gap); },
-    h.power > 1, h.power < 5, true, !on);
-  uiStepRow(y0 + 2 * S, 'clock', '#8fd3ff', tr('hapGap'), h.gap + (SET.lang === 'ru' ? ' МС' : ' MS'), () => { h.gap -= 20; save(); }, () => { h.gap += 20; save(); },
-    h.gap > 20, h.gap < 120, h.gap !== 40, !on || h.power < 2);
-  [['hapFlap', 'flap', 'tap'], ['hapScore', 'score', 'bird'], ['hapDie', 'die', 'del']].forEach(([label, key, icon], i) => {
-    uiSwitchRow(y0 + (3 + i) * S, icon, '#8fd3ff', tr(label), h[key], () => { h[key] = !h[key]; save(); }, { disabled: !on });
-  });
-  uiButton(24, y0 + 6 * S + 2, 312, 40, tr('hapTest'), () => Haptic.fire(h.power, h.gap), { size: 16, disabled: !on });
-  // what the ticks saw: with activation = Safari may play it, without = it stays silent. All zero means no tick was tried yet.
   const st = Haptic.stat;
-  const line = Haptic.hasUA() ? tr('hapStat').replace('{n}', st.sent).replace('{a}', st.act).replace('{b}', st.noAct) : tr('hapNoUA').replace('{n}', st.sent);
-  chunkyText(line + (st.err ? ' ' + tr('hapErr') + st.err : ''), W / 2, y0 + 6 * S + 58, 10, '#ffd83d', '#4a2a00', 3);
+  [1, 2, 3].forEach((n, i) => uiButton(24, y0 + i * 56, 312, 44, tr('hapTestN').replace('{n}', n), () => { Haptic.fire(n); Haptic.mute(); }, { size: 16, active: i === 0 }));
+  // what the ticks saw: with activation = Safari may play it, without = it stays silent. All zero means no tick was tried yet.
+  const lines = [];
+  lines.push(tr('hapEnv').replace('{m}', LAYOUT.app ? tr('hapPwa') : tr('hapWeb')).replace('{v}', Haptic.hasUA() ? tr('hapYes') : tr('hapNo')));
+  lines.push(Haptic.hasUA() ? tr('hapStat').replace('{n}', st.sent).replace('{a}', st.act).replace('{b}', st.noAct) : tr('hapNoUA').replace('{n}', st.sent));
+  if (st.err) lines.push(tr('hapErr') + st.err);
+  lines.forEach((t, i) => fitText(t, W / 2, y0 + 190 + i * 20, 316, 11, '#ffd83d', '#4a2a00', 3));
+}
+// the server address lives here (it was in the account page until v1.12.0): where it comes from, a connection test, forgetting a typed one
+function drawDbgServer(y0) {
+  const a = apiBase(), r = Net.ping.res;
+  accRow(y0, 'globe', '#6ec1ff', tr('srvAddr'), a ? a.replace(/^https?:\/\//, '') : tr('accNoAddr'), a ? '#ffd83d' : 'rgba(255,255,255,0.55)', Net.setServer, true);
+  accRow(y0 + 58, 'disk', '#c58bff', tr('srvSrc'), tr(Net.addrSource()), '#ffffff', () => {}, false);
+  uiButton(24, y0 + 122, 312, 44, tr('srvCheck'), Net.ping, { size: 16, active: true, disabled: !a || !!(r && r.busy) });
+  const sure = performance.now() < (UI.srvClearUntil || 0);
+  uiButton(24, y0 + 178, 312, 40, sure ? tr('tapAgain') : tr('srvClear'), () => {
+    if (sure) { Net.clearServer(); UI.srvClearUntil = 0; } else UI.srvClearUntil = performance.now() + 2500;
+  }, { size: 14, disabled: !SET.server, active: sure });
+  if (r) {
+    if (r.busy) fitText(tr('srvBusy') + '.'.repeat(1 + (Math.floor(G.time * 3) % 3)), W / 2, y0 + 246, 310, 14, '#6ec1ff', '#10283f', 4);
+    else if (r.ok && r.dbOk) fitText(tr('srvOk').replace('{ms}', r.ms).replace('{v}', r.v), W / 2, y0 + 246, 310, 14, '#9be668', '#10300a', 4);
+    else if (r.ok) fitText(tr('srvDbBad'), W / 2, y0 + 246, 310, 14, '#ffb02e', '#4a2a00', 4);
+    else fitText(tr(r.err), W / 2, y0 + 246, 310, 14, '#ff8a7a', '#4a1008', 4);
+  }
+  accMsg(y0 + 276);
 }
 function drawDbgCheats(y0, on) {
   [['god', 'god', 'bolt', '#ffd83d'], ['hitboxes', 'hitbox', 'box', '#ff8a7a'], ['fps', 'fps', 'mode', '#8fd3ff']].forEach(([label, key, icon, col], i) => {
@@ -3049,6 +3129,7 @@ function drawDbgCheats(y0, on) {
   });
   uiSwitchRow(y0 + 180, 'bird', '#ffd83d', tr('allSkins'), on && DBG.allSkins, () => { DBG.allSkins = !DBG.allSkins; },
     { sub: tr('allSkinsSub'), disabled: !on });
+  uiSwitchRow(y0 + 240, 'sliders', '#ffb347', tr('classicView'), SET.dbgClassic, () => { SET.dbgClassic = true; UI.dpage = 'root'; saveSettings(); }, { sub: tr('classicSub') });
 }
 function drawDbgTime(y0, on) {
   const ti = TIME_SCALES.indexOf(DBG.timeScale), si = DBG.sky + 1;
@@ -3142,7 +3223,7 @@ function drawDebugClassic() {
   uiButton(130, by, bw, 26, r1 ? tr('tapAgain') : tr('resetBest'), () => { if (r1) { debugResetBest(); UI.resetUntil = 0; } else UI.resetUntil = performance.now() + 2500; }, { size: 12, disabled: !on, active: r1 });
   uiButton(236, by, bw, 26, tr('resetMods'), debugResetMods, { size: 12, disabled: !on });
   row(12, tr('classicView'));
-  uiButton(246, ry(12) + 1, 82, 26, tr('on'), () => { SET.dbgClassic = false; saveSettings(); }, { active: true, size: 12 });
+  uiButton(246, ry(12) + 1, 82, 26, tr('on'), () => { SET.dbgClassic = false; UI.dpage = 'root'; saveSettings(); }, { active: true, size: 12 });
 }
 
 // 6 digit PIN pad. Wrong PIN shakes the dots; five misses in a row lock it for 30 s.
@@ -3226,9 +3307,16 @@ function hitAt(px, py) {
   return null;
 }
 // A tap runs at once. A hit with a hold action waits: released early it is a tap, held long enough it fires hold().
+// what is on screen, in one string: a tap that changes it is a "nav" haptic, any other tap on a control is a "btn" one
+function uiSig() { return [G.state, G.paused, UI.screen, UI.tab, UI.page, UI.dpage, UI.records, UI.recTab, !!UI.recDetail, UI.skins].join('|'); }
 function pressHit(h) {
   Sound.unlock();
-  if (!h.hold) { h.fn(); return; }
+  if (!h.hold) {
+    const s0 = uiSig();
+    h.fn();
+    if (!Haptic.taken()) Haptic.event(uiSig() !== s0 ? 'nav' : 'btn');
+    return;
+  }
   const p = { h, tag: h.tag, t0: performance.now(), fired: false, timer: 0 };
   p.timer = setTimeout(() => { if (UI.press === p) { p.fired = true; h.hold(); } }, HOLD_MS);
   UI.press = p;
